@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Cycle, TaskNode } from "../../lib/ipc";
 import type { RelationView } from "./relations";
-const mocks = vi.hoisted(() => ({ setTaskParentLink: vi.fn() }));
+const mocks = vi.hoisted(() => ({ setTaskParentLink: vi.fn(), setTaskRootColor: vi.fn() }));
 vi.mock("../../lib/ipc", async (original) => ({ ...(await original<typeof import("../../lib/ipc")>()), ...mocks }));
 import { ParentGoalPicker } from "./ParentGoalPicker";
 const root = { id: "goal", title: "Launch the product", cycle_id: "m", root_color_key: "blue", children: [] } as unknown as TaskNode;
@@ -59,5 +59,16 @@ describe("parent goal selection", () => {
     mount({ ...week, parent_id: root.id }, { locked: true, nested: false });
     expect((screen.getByRole("menuitem", { name: "Unlink long-term goal" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("menuitem", { name: "View connections" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+  it("lets independent weekly tasks change or clear their own color directly in the picker", async () => {
+    mocks.setTaskRootColor.mockResolvedValue({ ...week, root_color_key: "teal" });
+    mount({ ...week, root_color_key: "gold" });
+    fireEvent.click(screen.getByRole("button", { name: "Teal" }));
+    await waitFor(() => expect(mocks.setTaskRootColor).toHaveBeenCalledWith(week.id, "teal"));
+
+    mocks.setTaskRootColor.mockResolvedValue({ ...week, root_color_key: null });
+    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "No color" }));
+    await waitFor(() => expect(mocks.setTaskRootColor).toHaveBeenCalledWith(week.id, null));
   });
 });

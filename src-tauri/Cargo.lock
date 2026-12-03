@@ -162,6 +162,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-stream"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
+dependencies = [
+ "async-stream-impl",
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "async-stream-impl"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "async-task"
 version = "4.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2915,7 +2937,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "planner"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2929,6 +2951,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "solaris-agent",
  "sys-locale",
  "tauri",
  "tauri-build",
@@ -3951,6 +3974,22 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "solaris-agent"
+version = "0.15.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

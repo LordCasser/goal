@@ -164,16 +164,16 @@ impl GoalBreakdown {
     /// Drops parts whose fields are all empty so the None-equivalence above
     /// survives merges.
     fn normalize(&mut self) {
-        if self.context.as_ref().map_or(true, ContextPart::is_empty) {
+        if self.context.as_ref().is_none_or(ContextPart::is_empty) {
             self.context = None;
         }
-        if self.output.as_ref().map_or(true, OutputPart::is_empty) {
+        if self.output.as_ref().is_none_or(OutputPart::is_empty) {
             self.output = None;
         }
-        if self.outcome.as_ref().map_or(true, OutcomePart::is_empty) {
+        if self.outcome.as_ref().is_none_or(OutcomePart::is_empty) {
             self.outcome = None;
         }
-        if self.scope.as_ref().map_or(true, ScopePart::is_empty) {
+        if self.scope.as_ref().is_none_or(ScopePart::is_empty) {
             self.scope = None;
         }
     }
@@ -261,7 +261,7 @@ fn optional_bool(object: &serde_json::Map<String, serde_json::Value>, key: &str)
 /// A stored string only counts as present when it has non-blank content, so
 /// whitespace leftovers cannot satisfy a field (spec: 缺失字段计算).
 fn has_text(value: &Option<String>) -> bool {
-    value.as_deref().map_or(false, |s| !s.trim().is_empty())
+    value.as_deref().is_some_and(|s| !s.trim().is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -575,40 +575,40 @@ pub fn missing_fields(breakdown: &GoalBreakdown) -> Vec<MissingField> {
     let mut missing = Vec::new();
 
     let context = breakdown.context.as_ref();
-    if !context.map_or(false, |part| has_text(&part.clarification)) {
+    if !context.is_some_and(|part| has_text(&part.clarification)) {
         missing.push(MissingField::ContextClarification);
     }
-    if !context.map_or(false, |part| has_text(&part.background)) {
+    if !context.is_some_and(|part| has_text(&part.background)) {
         missing.push(MissingField::ContextBackground);
     }
-    if !context.map_or(false, |part| has_text(&part.stakeholders)) {
+    if !context.is_some_and(|part| has_text(&part.stakeholders)) {
         missing.push(MissingField::ContextStakeholders);
     }
     if !breakdown
         .output
         .as_ref()
-        .map_or(false, |part| has_text(&part.value))
+        .is_some_and(|part| has_text(&part.value))
     {
         missing.push(MissingField::OutputValue);
     }
     if !breakdown
         .outcome
         .as_ref()
-        .map_or(false, |part| has_text(&part.value))
+        .is_some_and(|part| has_text(&part.value))
     {
         missing.push(MissingField::OutcomeValue);
     }
     if !breakdown
         .outcome
         .as_ref()
-        .map_or(false, |part| has_text(&part.verification_method))
+        .is_some_and(|part| has_text(&part.verification_method))
     {
         missing.push(MissingField::OutcomeVerificationMethod);
     }
     if !breakdown
         .scope
         .as_ref()
-        .map_or(false, |part| has_text(&part.effort))
+        .is_some_and(|part| has_text(&part.effort))
     {
         missing.push(MissingField::ScopeEffort);
     }
@@ -651,17 +651,17 @@ pub struct ClarityDerivation {
 /// context present (`clarification` or `background` has content), plus
 /// `output.value`, plus `outcome.value`.
 pub fn derive_clarity(breakdown: &GoalBreakdown) -> ClarityDerivation {
-    let context_ready = breakdown.context.as_ref().map_or(false, |part| {
+    let context_ready = breakdown.context.as_ref().is_some_and(|part| {
         has_text(&part.clarification) || has_text(&part.background)
     });
     let output_ready = breakdown
         .output
         .as_ref()
-        .map_or(false, |part| has_text(&part.value));
+        .is_some_and(|part| has_text(&part.value));
     let outcome_ready = breakdown
         .outcome
         .as_ref()
-        .map_or(false, |part| has_text(&part.value));
+        .is_some_and(|part| has_text(&part.value));
     let title_ready = context_ready && output_ready && outcome_ready;
 
     ClarityDerivation {
@@ -701,11 +701,11 @@ pub fn classify_title_shape(breakdown: &GoalBreakdown) -> TitleShape {
     let has_output = breakdown
         .output
         .as_ref()
-        .map_or(false, |part| has_text(&part.value));
+        .is_some_and(|part| has_text(&part.value));
     let has_outcome = breakdown
         .outcome
         .as_ref()
-        .map_or(false, |part| has_text(&part.value));
+        .is_some_and(|part| has_text(&part.value));
     match (has_output, has_outcome) {
         (false, false) => TitleShape::NoOutputNoOutcome,
         (true, false) => TitleShape::OutputOnly,

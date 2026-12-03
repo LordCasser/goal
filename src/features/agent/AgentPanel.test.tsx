@@ -42,6 +42,7 @@ import {
   type MessageView,
   type TurnResult,
 } from "../../lib/ipc";
+import { applyAgentStreamEvent, resetAgentStream } from "../../lib/agentStream";
 import { AgentPanel } from "./AgentPanel";
 
 function userMessage(text: string, sequence = 1): MessageView {
@@ -148,6 +149,7 @@ function typeDraft(text: string): HTMLTextAreaElement {
 beforeEach(() => {
   applyLocale("zh-CN");
   invokeMock.mockReset();
+  resetAgentStream();
 });
 
 describe("AgentPanel", () => {
@@ -522,7 +524,10 @@ it("refreshes structured receipts on a locale switch but preserves historical te
   mockBackend({conversation:conversationView([structuredReceiptMessage(1), receiptMessage(2, "applied")])});
   renderPanel();
   expect((await screen.findAllByRole("status"))[0]!.textContent).toBe("✓已更新任务「Example」。");
-  applyLocale("en");
+  await act(async () => {
+    applyLocale("en");
+    await Promise.resolve();
+  });
   await waitFor(() => expect(screen.getAllByRole("status")[0]!.textContent).toBe("✓Updated task: Example."));
   expect(screen.getAllByRole("status").some((status) => status.textContent?.includes("已更新任务「Example"))).toBe(true);
 });
@@ -567,11 +572,588 @@ it("keeps the global transcript and draft while the selected page changes during
   expect(sends).toHaveLength(1);
   expect(sends[0]).toMatchObject({ cycleId: "day-a", text: "保留这段草稿", pageContext: contextA });
 
-  finish(turnResult());
+  await act(async () => {
+    finish(turnResult());
+    await Promise.resolve();
+  });
   await waitFor(() => expect((screen.getByLabelText("给助理发消息") as HTMLTextAreaElement).value).toBe(""));
   const nextInput = typeDraft("切换后继续");
   fireEvent.keyDown(nextInput, { key: "Enter" });
   await waitFor(() => expect(sends).toHaveLength(2));
   expect(sends[1]).toMatchObject({ cycleId: "day-b", text: "切换后继续", pageContext: contextB });
-  finish(turnResult());
+  await act(async () => {
+    finish(turnResult());
+    await Promise.resolve();
+  });
+});
+
+describe("Solaris Agent runtime and Arc UI features", () => {
+  it("renders persisted reasoning block, allows regenerating a reply via rewind_agent_turn, and starts a new session", async () => {
+    mockBackend({
+      conversation: conversationView([
+        userMessage("帮我规划今天", 1),
+        {
+          id: "m-2",
+          sequence_number: 2,
+          message_type: "model_text",
+          turn_id: "turn-1",
+          payload: {
+            kind: "model_text",
+            text: "先完成最重要的两项任务。",
+            reasoning: "**检查负载**\n当前今日任务较少，适合集中推进。",
+            rewind_point_id: "sp-1",
+            user_prompt_for_retry: "帮我规划今天",
+          },
+        },
+      ]),
+    });
+    renderPanel();
+
+    expect(await screen.findByText("先完成最重要的两项任务。")).toBeDefined();
+    const reasoningToggle = screen.getByRole("button", { name: /思考过程/ });
+    fireEvent.click(reasoningToggle);
+    expect(screen.getByText("检查负载")).toBeDefined();
+    expect(screen.getByText("当前今日任务较少，适合集中推进。")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.rewindAgentTurn, {
+        pointId: "sp-1",
+        resendPrompt: "帮我规划今天",
+        cycleId: "c1",
+        focusedTaskId: null,
+        pageContext: null,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "新对话" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(commands.newAgentSession));
+  });
+
+  it("streams live reasoning, tool calls, and answer text, and wires Stop to cancel_agent_turn", async () => {
+    mockBackend({
+      conversation: conversationView([], { active_turn_id: "turn-live" }),
+    });
+    renderPanel();
+    await screen.findByLabelText("给助理发消息");
+
+    act(() => {
+      applyAgentStreamEvent({ type: "turn_started", sessionId: "conv-1", turnId: "turn-live" });
+      applyAgentStreamEvent({ type: "delta", kind: "reasoning", text: "正在查看本周排期" });
+      applyAgentStreamEvent({
+        type: "tool",
+        callRef: "tc-live-1",
+        name: "get_calendar",
+        status: "running",
+      });
+      applyAgentStreamEvent({ type: "delta", kind: "text", text: "已为你检查今日安排。" });
+    });
+
+    expect(await screen.findByText("已为你检查今日安排。")).toBeDefined();
+    const stopBtn = screen.getByRole("button", { name: "停止生成" });
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(commands.cancelAgentTurn));
+  });
+
+  it("switches Stop to Interrupt-and-Send as soon as user types during an active turn and sends with interrupt: true", async () => {
+    const nextMessages: MessageView[] = [
+      userMessage("帮我排这周计划", 1),
+      {
+        id: "u-2",
+        sequence_number: 2,
+        message_type: "user",
+        turn_id: "turn-next",
+        payload: { kind: "text", text: "改一下，只安排今天" },
+      },
+    ];
+    let currentConversation = conversationView([userMessage("帮我排这周计划", 1)], {
+      active_turn_id: "turn-live",
+      revision: 1,
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === commands.startAgentConversation) return Promise.resolve(currentConversation);
+      if (cmd === commands.sendAgentMessage) {
+        currentConversation = conversationView(nextMessages, {
+          active_turn_id: "turn-next",
+          revision: 3,
+        });
+        return Promise.resolve({
+          conversation_id: "conv-1",
+          turn_id: "turn-next",
+          status: "started",
+          revision: 3,
+          active_skill: null,
+          reply: "",
+          messages: nextMessages,
+        });
+      }
+      return Promise.resolve(null);
+    });
+    renderPanel();
+    const input = (await screen.findByLabelText("给助理发消息")) as HTMLTextAreaElement;
+
+    act(() => {
+      applyAgentStreamEvent({ type: "turn_started", sessionId: "conv-1", turnId: "turn-live" });
+      applyAgentStreamEvent({ type: "delta", turnId: "turn-live", kind: "text", text: "正在起草本周计划…" });
+    });
+    expect(await screen.findByText("正在起草本周计划…")).toBeDefined();
+
+    // Empty or whitespace-only input keeps the Stop button.
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeDefined();
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeDefined();
+
+    // Typing non-empty correction switches Stop immediately to Send ("打断并发送").
+    fireEvent.change(input, { target: { value: "改一下，只安排今天" } });
+    expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
+    const interruptBtn = screen.getByRole("button", { name: "打断并发送" }) as HTMLButtonElement;
+    expect(interruptBtn.disabled).toBe(false);
+    expect(interruptBtn.dataset.mode).toBe("send");
+    expect(interruptBtn.dataset.interrupt).toBe("true");
+    expect(screen.getByText("Enter 打断并发送 · Shift+Enter 换行")).toBeDefined();
+
+    // Clearing the input reverts cleanly back to Stop.
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeDefined();
+
+    // Re-typing and pressing Enter interrupts and sends immediately.
+    fireEvent.change(input, { target: { value: "改一下，只安排今天" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.sendAgentMessage, {
+        cycleId: "c1",
+        text: "改一下，只安排今天",
+        focusedTaskId: null,
+        pageContext: null,
+        interrupt: true,
+      }),
+    );
+
+    // Draft clears, old partial output disappears, and Stop returns for the new turn.
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(screen.queryByText("正在起草本周计划…")).toBeNull();
+    expect(screen.getByText("改一下，只安排今天")).toBeDefined();
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeDefined();
+  });
+
+  it("allows interrupting a pending ask_user prompt by typing and clicking the switched send button", async () => {
+    const overrideMessages: MessageView[] = [
+      {
+        id: "u-override",
+        sequence_number: 1,
+        message_type: "user",
+        turn_id: "turn-override",
+        payload: { kind: "text", text: "不用问了，直接安排今天" },
+      },
+    ];
+    let currentConversation = conversationView([], {
+      active_turn_id: "turn-ask",
+      revision: 1,
+      pending_interactions: [
+        {
+          interaction_id: "ask-99",
+          turn_id: "turn-ask",
+          kind: "ask_user",
+          question: "先处理哪一项？",
+          options: ["今天", "本周"],
+          multi_select: false,
+          expires_at: null,
+        },
+      ],
+    });
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === commands.startAgentConversation) return Promise.resolve(currentConversation);
+      if (cmd === commands.sendAgentMessage) {
+        currentConversation = conversationView(overrideMessages, {
+          active_turn_id: "turn-override",
+          revision: 2,
+          pending_interactions: [],
+        });
+        return Promise.resolve({
+          conversation_id: "conv-1",
+          turn_id: "turn-override",
+          status: "started",
+          revision: 2,
+          active_skill: null,
+          reply: "",
+          messages: overrideMessages,
+        });
+      }
+      return Promise.resolve(null);
+    });
+    renderPanel();
+
+    expect(await screen.findByText("先处理哪一项？")).toBeDefined();
+    const input = screen.getByLabelText("给助理发消息") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "不用问了，直接安排今天" } });
+
+    const interruptBtn = screen.getByRole("button", { name: "打断并发送" });
+    fireEvent.click(interruptBtn);
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.sendAgentMessage, {
+        cycleId: "c1",
+        text: "不用问了，直接安排今天",
+        focusedTaskId: null,
+        pageContext: null,
+        interrupt: true,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId("ask-user-card")).toBeNull());
+  });
+
+  it("renders interactive ask_user card and resolves selection via click or ⌘1", async () => {
+    mockBackend({
+      conversation: conversationView([], {
+        pending_interactions: [
+          {
+            interaction_id: "ask-42",
+            turn_id: "turn-1",
+            kind: "ask_user",
+            question: "先规划哪一个周期？",
+            options: ["今天", "本周"],
+            multi_select: false,
+            expires_at: null,
+          },
+        ],
+      }),
+    });
+    renderPanel();
+
+    expect(await screen.findByText("先规划哪一个周期？")).toBeDefined();
+    fireEvent.click(within(screen.getByTestId("ask-user-card")).getByRole("button", { name: /本周/ }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.resolveAgentInteraction, {
+        interactionId: "ask-42",
+        response: { selected: ["本周"] },
+      }),
+    );
+  });
+
+  it("opens the strictly read-only ContextWindow popover with zero manual compact controls", async () => {
+    mockBackend({
+      conversation: conversationView([], {
+        context_budget: {
+          model: "local/qwen3",
+          context_tokens: 32000,
+          estimated_input_tokens: 12800,
+          reserved_output_tokens: 4096,
+          headroom_tokens: 1024,
+          available_input_tokens: 26880,
+          remaining_input_tokens: 14080,
+          ratio: 0.4,
+          soft_trigger_tokens: 24000,
+          blocking_trigger_tokens: 30400,
+          compacting: false,
+        },
+      }),
+    });
+    renderPanel();
+
+    const trigger = await screen.findByRole("button", { name: "上下文窗口状态" });
+    expect(trigger.textContent).toContain("40%");
+    fireEvent.click(trigger);
+
+    expect(await screen.findByText("约 75% 自动整理")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /压缩|Compact/i })).toBeNull();
+  });
+
+  it("attaches a selected slash skill as skillId on send_agent_message", async () => {
+    mockBackend();
+    renderPanel();
+
+    const input = await screen.findByLabelText("给助理发消息");
+    fireEvent.change(input, { target: { value: "/daily", selectionStart: 6 } });
+    const option = await screen.findByRole("option", { name: /daily-planning/ });
+    fireEvent.mouseDown(option);
+
+    fireEvent.change(input, { target: { value: "帮我安排今天上午" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.sendAgentMessage, {
+        cycleId: "c1",
+        text: "帮我安排今天上午",
+        focusedTaskId: null,
+        pageContext: null,
+        skillId: "daily-planning",
+      }),
+    );
+  });
+
+  it("displays an issue reference chip above the composer without filling text and allows Enter to discuss", async () => {
+    mockBackend();
+    const reference = {
+      id: "issue:not_sure_what_to_do_next:t-goal",
+      kind: "issue" as const,
+      title: "优化 Goal app",
+      badge: "不清楚下一步",
+      detail: "「优化 Goal app」仍被标记为需要分解",
+      cycle_id: "c1",
+      task_id: "t-goal",
+      issue_type: "not_sure_what_to_do_next",
+    };
+    renderPanel({
+      initialReference: { reference, requestId: 1 },
+      focusedTaskId: "t-goal",
+    });
+
+    const refList = await screen.findByRole("list", { name: "当前引用" });
+    expect(refList.textContent).toContain("优化 Goal app");
+    expect(refList.textContent).toContain("不清楚下一步");
+
+    const input = screen.getByLabelText("给助理发消息") as HTMLTextAreaElement;
+    expect(input.value).toBe("");
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === commands.sendAgentMessage)).toBe(false);
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.sendAgentMessage, {
+        cycleId: "c1",
+        text: "",
+        focusedTaskId: "t-goal",
+        pageContext: null,
+        references: [reference],
+      }),
+    );
+  });
+
+  it("renders completed ask_user interactions as a compact Q&A row and hides Copy on intermediate tool prose", async () => {
+    mockBackend({
+      conversation: conversationView([
+        {
+          id: "u-1",
+          sequence_number: 1,
+          message_type: "user",
+          turn_id: "turn-qa",
+          payload: {
+            kind: "text",
+            text: "",
+            references: [
+              {
+                id: "issue:missing:t1",
+                kind: "issue",
+                title: "优化 Goal app",
+                badge: "不清楚下一步",
+              },
+            ],
+          },
+        },
+        {
+          id: "a-mid",
+          sequence_number: 2,
+          message_type: "model_text",
+          turn_id: "turn-qa",
+          payload: { kind: "model_text", text: "先确认一个问题。" },
+        },
+        {
+          id: "tc-ask",
+          sequence_number: 3,
+          message_type: "model_function_call",
+          turn_id: "turn-qa",
+          payload: {
+            kind: "function_call",
+            id: "ask-call-1",
+            name: "ask_user",
+            arguments: { question: "是否要顺便创建一个对应的周计划？" },
+          },
+        },
+        {
+          id: "tr-ask",
+          sequence_number: 4,
+          message_type: "function_result",
+          turn_id: "turn-qa",
+          payload: {
+            kind: "function_result",
+            tool_call_id: "ask-call-1",
+            name: "ask_user",
+            result: { status: "answered", selected: ["创建周计划"] },
+            is_error: false,
+          },
+        },
+        {
+          id: "a-final",
+          sequence_number: 5,
+          message_type: "model_text",
+          turn_id: "turn-qa",
+          payload: { kind: "model_text", text: "好的，已为你起草今天的日任务和本周周任务。" },
+        },
+      ]),
+    });
+    renderPanel();
+
+    const qa = await screen.findByTestId("ask-user-qa");
+    expect(qa.textContent).toContain("是否要顺便创建一个对应的周计划？");
+    expect(qa.textContent).toContain("创建周计划");
+    // Reference chip renders in the user bubble
+    expect(screen.getByText("优化 Goal app")).toBeDefined();
+    // Only the final reply gets a Copy button, not the intermediate prose before ask_user
+    expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(1);
+  });
+
+  it("renders sensitive delete_goal confirmation inline inside Arc ToolCallGroup without duplicating a footer card", async () => {
+    const task = {
+      id: "del-1",
+      cycle_id: "c1",
+      later_plan_type: null,
+      parent_id: null,
+      title: "旧的实验计划",
+      note: "",
+      completed: false,
+      subtasks: [],
+      position: 0,
+      goal_breakdown: null,
+      needs_refinement: null,
+      needs_breakdown: null,
+      root_color_key: null,
+      copied_from_task_id: null,
+      proposal: "delete" as const,
+      created_at: 1,
+    };
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === commands.startAgentConversation) {
+        return Promise.resolve(
+          conversationView([
+            {
+              id: "tc-del",
+              sequence_number: 1,
+              message_type: "model_function_call",
+              turn_id: "turn-del",
+              payload: {
+                kind: "function_call",
+                id: "call-del",
+                name: "delete_goal",
+                arguments: { task_id: "del-1", rationale: "用户要求删除" },
+              },
+            },
+            {
+              id: "tr-del",
+              sequence_number: 2,
+              message_type: "function_result",
+              turn_id: "turn-del",
+              payload: {
+                kind: "function_result",
+                tool_call_id: "call-del",
+                name: "delete_goal",
+                result: { status: "proposed", task_id: "del-1" },
+                is_error: false,
+              },
+            },
+          ]),
+        );
+      }
+      if (cmd === "get_pending_task_cycles") return Promise.resolve(["c1"]);
+      if (cmd === commands.getPreviewSummary) {
+        return Promise.resolve({
+          cycle_id: "c1",
+          count: 1,
+          tasks: [task],
+          originals: { "del-1": { ...task, original_exists: true } },
+          deletion_impacts: { "del-1": ["子步骤 A"] },
+        });
+      }
+      if (cmd === "get_agent_actions") return Promise.resolve([]);
+      if (cmd === "resolve_coach_task_preview") return Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+
+    renderPanel();
+
+    // Opens inline inside the tool trace region with deletion impact and compact confirm button
+    const confirmBtn = await screen.findByRole("button", { name: "应用：旧的实验计划" });
+    expect(confirmBtn.closest("footer")).toBeNull();
+    expect(screen.getByText(/子步骤 A/)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "待确认的计划改动" })).toBeNull();
+
+    fireEvent.click(confirmBtn);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("resolve_coach_task_preview", {
+        taskId: "del-1",
+        approve: true,
+      }),
+    );
+  });
+
+  it("renders sensitive propose_settings inline in ToolCallGroup and shows applied summary for safe create_goal", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === commands.startAgentConversation) {
+        return Promise.resolve(
+          conversationView([
+            {
+              id: "tr-create",
+              sequence_number: 1,
+              message_type: "function_result",
+              turn_id: "turn-safe",
+              payload: {
+                kind: "function_result",
+                tool_call_id: "call-safe",
+                name: "create_goal",
+                result: { status: "applied", task_id: "t-new", title: "优化 Goal app" },
+                is_error: false,
+              },
+            },
+            {
+              id: "tr-set",
+              sequence_number: 2,
+              message_type: "function_result",
+              turn_id: "turn-sens",
+              payload: {
+                kind: "function_result",
+                tool_call_id: "call-set",
+                name: "propose_settings",
+                result: { status: "proposed", action_id: "act-1" },
+                is_error: false,
+              },
+            },
+          ]),
+        );
+      }
+      if (cmd === "get_pending_task_cycles") return Promise.resolve([]);
+      if (cmd === "get_agent_actions") {
+        return Promise.resolve([
+          {
+            id: "act-1",
+            source_cycle_id: "c1",
+            summary_key: "backend-actions:settings",
+            summary: "修改设置",
+            details: [
+              {
+                key: "backend-actions:settings.changed",
+                args: {
+                  label: { key: "backend-actions:settings.label.coach_idle_minutes", args: {} },
+                  before: "15",
+                  after: "30",
+                },
+              },
+            ],
+            rationale: "延长上下文保留时长",
+            state: "pending",
+          },
+        ]);
+      }
+      if (cmd === "resolve_agent_action") return Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+
+    renderPanel();
+
+    // Safe auto-applied create_goal shows concise applied summary without confirmation UI
+    expect(await screen.findByRole("button", { name: "已应用 1 项改动，查看过程" })).toBeDefined();
+
+    // Sensitive propose_settings renders inline in ToolCallGroup without duplicating bottom card
+    expect(await screen.findByText(/15 → 30/)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "待确认的操作" })).toBeNull();
+    const applyBtn = screen.getByRole("button", { name: /确认应用/ });
+    expect(applyBtn.closest("footer")).toBeNull();
+
+    fireEvent.click(applyBtn);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("resolve_agent_action", {
+        cycleId: "c1",
+        actionId: "act-1",
+        approve: true,
+      }),
+    );
+  });
 });

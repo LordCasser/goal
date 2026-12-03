@@ -129,4 +129,22 @@ describe("daily goal hover context", () => {
     expect(Number.parseFloat(card.style.left) + 288).toBeLessThanOrEqual(window.innerWidth - 10);
     expect(Number.parseFloat(card.style.top) + 96).toBeLessThan(window.innerHeight - 70);
   });
+  it("shows the linked independent weekly goal when no long-term goal exists", () => {
+    const weeklyGoal = { id: "weekly-goal", cycle_id: "w", title: "Ship v0.14 sync", parent_id: null, root_color_key: "teal", children: [] } as unknown as TaskNode;
+    const dayChild = { ...weeklyGoal, id: "day-child", cycle_id: "d", title: "Run tests", root_color_key: null, parent_id: "weekly-goal" };
+    const weekRelations: RelationView = {
+      tasks: indexTasks([[weeklyGoal], [dayChild]]),
+      cycles: new Map([["w", { id: "w", type: "week" } as Cycle], ["d", { id: "d", type: "day" } as Cycle]]),
+      selectedId: null, highlighted: new Set(), select: vi.fn(), preview: vi.fn(),
+    };
+    function WeeklyExample() {
+      const ref = useRef<HTMLDivElement>(null);
+      const hint = useDailyGoalTooltip(dayChild, weekRelations, true, ref);
+      return <div data-testid="row" ref={ref} {...hint.rowProps}><textarea defaultValue={dayChild.title} />{hint.tooltip}</div>;
+    }
+    render(<WeeklyExample />);
+    hover();
+    expect(screen.getByRole("tooltip").textContent).toContain("Linked weekly goal");
+    expect(screen.getByRole("tooltip").textContent).toContain("Ship v0.14 sync");
+  });
 });

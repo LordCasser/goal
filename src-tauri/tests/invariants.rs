@@ -19,13 +19,13 @@ fn migrations_apply_idempotently_and_version_is_stable() {
     {
         let mut first = rusqlite::Connection::open(&path).unwrap();
         migrations::apply(&mut first).unwrap();
-        assert_eq!(migrations::current_version(&first).unwrap(), 17);
+        assert_eq!(migrations::current_version(&first).unwrap(), 19);
     }
     {
         // Opening the same file runs apply again — no error, same version.
         let mut second = rusqlite::Connection::open(&path).unwrap();
         migrations::apply(&mut second).unwrap();
-        assert_eq!(migrations::current_version(&second).unwrap(), 17);
+        assert_eq!(migrations::current_version(&second).unwrap(), 19);
     }
 }
 
@@ -71,7 +71,7 @@ fn empty_database_reaches_latest_version_in_order() {
         .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     );
 }
 
@@ -126,17 +126,17 @@ fn lifecycle_check_rejects_finished_without_started() {
 #[test]
 fn trigger_rejects_root_color_outside_long_term_on_insert() {
     let db = TestDb::open();
-    // 'later' is type month, so use a week cycle for the violation.
+    // Month and week cycles allow root colors; day cycles must reject them.
     exec(
         &db,
         "INSERT INTO cycles (id, title, type, parent_id, created_at) \
-         VALUES ('w','W','week',NULL,0)",
+         VALUES ('d','D','day',NULL,0)",
     )
     .unwrap();
     let err = exec(
         &db,
         "INSERT INTO tasks (id, cycle_id, title, root_color_key, created_at) \
-         VALUES ('t','w','colored','teal',0)",
+         VALUES ('t','d','colored','teal',0)",
     )
     .expect_err("trigger must abort the insert");
     assert!(err
@@ -150,7 +150,7 @@ fn trigger_rejects_root_color_outside_long_term_on_insert() {
 }
 
 #[test]
-fn trigger_rejects_moving_colored_task_into_week_cycle() {
+fn trigger_rejects_moving_colored_task_into_day_cycle() {
     let db = TestDb::open();
     exec(
         &db,
@@ -159,7 +159,7 @@ fn trigger_rejects_moving_colored_task_into_week_cycle() {
     .unwrap();
     exec(
         &db,
-        "INSERT INTO cycles (id, title, type, parent_id, created_at) VALUES ('w','W','week','m',0)",
+        "INSERT INTO cycles (id, title, type, parent_id, created_at) VALUES ('d','D','day',NULL,0)",
     )
     .unwrap();
     exec(
@@ -168,7 +168,7 @@ fn trigger_rejects_moving_colored_task_into_week_cycle() {
          VALUES ('t','m','colored','teal',0)",
     )
     .unwrap();
-    let err = exec(&db, "UPDATE tasks SET cycle_id = 'w' WHERE id = 't'")
+    let err = exec(&db, "UPDATE tasks SET cycle_id = 'd' WHERE id = 't'")
         .expect_err("trigger must abort the move");
     assert!(err
         .to_string()
@@ -189,7 +189,7 @@ fn trigger_rejects_retyping_cycle_with_root_colors() {
          VALUES ('t','m','colored','teal',0)",
     )
     .unwrap();
-    let err = exec(&db, "UPDATE cycles SET type = 'week' WHERE id = 'm'")
+    let err = exec(&db, "UPDATE cycles SET type = 'day' WHERE id = 'm'")
         .expect_err("trigger must abort the type change");
     assert!(err
         .to_string()

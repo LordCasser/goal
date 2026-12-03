@@ -828,13 +828,21 @@ fn direct_daily_goal_link_persists_without_creating_a_weekly_task() {
 }
 
 #[test]
-fn root_color_on_week_task_is_rejected() {
+fn root_color_on_day_task_is_rejected_while_independent_week_task_can_be_colored() {
     let db = TestDb::open();
     let month = create_long_term(&db.db, TODAY, 1);
     let week = create_week(&db.db, &month.id, TODAY);
-    let weekly = add_task(&db.db, &week.id, "weekly item", NOW);
-    let err = tasks::set_task_root_color(&db.db, &weekly.id, Some("teal")).unwrap_err();
+    let day = create_day(&db.db, &week.id, TODAY, NOW);
+    let daily = add_task(&db.db, &day.id, "daily item", NOW);
+    let err = tasks::set_task_root_color(&db.db, &daily.id, Some("teal")).unwrap_err();
     assert_eq!(err_code(&err), "root_color_key_requires_long_term_cycle");
+
+    // Independent weekly items can be colored too.
+    let weekly = add_task(&db.db, &week.id, "weekly item", NOW);
+    let weekly_colored = tasks::set_task_root_color(&db.db, &weekly.id, Some("teal"))
+        .unwrap()
+        .value;
+    assert_eq!(weekly_colored.root_color_key.as_deref(), Some("teal"));
 
     // Long-term goals can be colored, and unknown keys are refused.
     let goal = add_task(&db.db, &month.id, "goal", NOW);

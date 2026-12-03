@@ -96,7 +96,17 @@ struct StartPrioritizationArgs {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StartReviewArgs {}
+struct GetPlanningIssuesArgs {
+    #[serde(default)]
+    cycle_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartReviewArgs {
+    #[serde(default)]
+    cycle_id: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +115,14 @@ struct CreateGoalArgs {
     #[serde(default)]
     cycle_id: Option<String>,
     title: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    subtasks: Option<Vec<crate::domain::task::Subtask>>,
+    #[serde(default)]
+    root_color_key: Option<String>,
     /// Contract-required; consumed by the proposal audit trail, not read here.
     #[allow(dead_code)]
     rationale: String,
@@ -117,6 +135,8 @@ struct UpdateGoalArgs {
     /// Absent keeps the current title.
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
     completed: Option<bool>,
     subtasks: Option<Vec<crate::domain::task::Subtask>>,
     /// Contract-required; consumed by the proposal audit trail, not read here.
@@ -267,9 +287,27 @@ impl ToolRegistry {
                 ))
             }
             "get_planning_issues" => {
-                let _: StartPlanningArgs = parse_args(call)?;
+                let args: GetPlanningIssuesArgs = parse_args(call)?;
+                let target_cycle_id = args
+                    .cycle_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(cycle_id);
+                if target_cycle_id.trim().is_empty() {
+                    return Err(AppError::validation(
+                        "cycle_required",
+                        "Select a planning cycle or pass cycle_id from list_cycles.",
+                    ));
+                }
+                {
+                    let conn = db.pool().get()?;
+                    cycles_repo::require(&conn, target_cycle_id)?;
+                }
                 Ok((
-                    json!({ "issues": crate::ai::review::review_cycle(db, cycle_id) }),
+                    json!({
+                        "cycle_id": target_cycle_id,
+                        "issues": crate::ai::review::review_cycle(db, target_cycle_id),
+                    }),
                     None,
                 ))
             }
@@ -307,8 +345,19 @@ impl ToolRegistry {
                 ))
             }
             "start_review" => {
-                let _: StartReviewArgs = parse_args(call)?;
-                let result = start_review(db, cycle_id)?;
+                let args: StartReviewArgs = parse_args(call)?;
+                let target_cycle_id = args
+                    .cycle_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or(cycle_id);
+                if target_cycle_id.trim().is_empty() {
+                    return Err(AppError::validation(
+                        "cycle_required",
+                        "Select a planning cycle or pass cycle_id from list_cycles.",
+                    ));
+                }
+                let result = start_review(db, target_cycle_id)?;
                 let skill = result
                     .get("activated_skill")
                     .and_then(serde_json::Value::as_str)
@@ -430,6 +479,7 @@ fn titles_of(tasks: &[Task]) -> HashMap<String, String> {
 fn carry_over_input(task: &Task) -> TaskInput {
     TaskInput {
         title: task.title.clone(),
+        note: None,
         subtasks: task.subtasks.clone(),
         completed: task.completed,
         goal_breakdown: task.goal_breakdown.clone(),
@@ -457,12 +507,29 @@ fn get_cycle_context(
     Ok(json!({ "context": render(&context, None) }))
 }
 
-/// `get_task_details` — one task's full detail block (see [`task_details`]).
+/// `get_task_details` — one task's full detail block (see [`task_details`])
+/// enriched with cross-plan direct linked children and daily task continuity.
 /// Unknown ids answer with the `task_not_found` code.
 fn get_task_details(db: &Db, args: &GetTaskDetailsArgs) -> AppResult<serde_json::Value> {
-    let conn = db.pool().get()?;
-    let task = tasks_repo::require(&conn, &args.task_id)?;
-    Ok(task_details(&task))
+    let task = {
+        let conn = db.pool().get()?;
+        tasks_repo::require(&conn, &args.task_id)?
+    };
+    let mut detail = task_details(&task);
+    let linked_children = crate::service::tasks::get_direct_linked_children(db, &task.id)?;
+    let continuity = crate::service::tasks::get_task_continuity(db, &task.id)?;
+    if let Some(object) = detail.as_object_mut() {
+        object.insert(
+            "direct_linked_children".to_string(),
+            serde_json::to_value(linked_children)
+                .map_err(|e| AppError::Internal(e.to_string()))?,
+        );
+        object.insert(
+            "continuity".to_string(),
+            serde_json::to_value(continuity).map_err(|e| AppError::Internal(e.to_string()))?,
+        );
+    }
+    Ok(detail)
 }
 
 // ---------------------------------------------------------------------------
@@ -565,7 +632,17 @@ fn start_prioritization(db: &Db, cycle_id: &str) -> AppResult<serde_json::Value>
 /// task id — the confirm step belongs to the interface, never to the model
 /// (spec: 工具结果对模型报告成功).
 fn create_goal(db: &Db, cycle_id: &str, args: &CreateGoalArgs) -> AppResult<serde_json::Value> {
-    let cycle_id = args.cycle_id.as_deref().unwrap_or(cycle_id);
+    let cycle_id = args
+        .cycle_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or(cycle_id);
+    if cycle_id.trim().is_empty() {
+        return Err(AppError::validation(
+            "cycle_required",
+            "Select a planning cycle or pass cycle_id from list_cycles.",
+        ));
+    }
     let long_term = {
         let conn = db.pool().get()?;
         cycles_repo::require(&conn, cycle_id)?.cycle_type == CycleType::Month
@@ -577,6 +654,10 @@ fn create_goal(db: &Db, cycle_id: &str, args: &CreateGoalArgs) -> AppResult<serd
     };
     let input = TaskInput {
         title: args.title.clone(),
+        note: args.note.clone(),
+        subtasks: args.subtasks.clone().unwrap_or_default(),
+        parent_id: args.parent_id.clone(),
+        root_color_key: args.root_color_key.clone(),
         needs_refinement,
         needs_breakdown,
         ..TaskInput::default()
@@ -589,7 +670,7 @@ fn create_goal(db: &Db, cycle_id: &str, args: &CreateGoalArgs) -> AppResult<serd
     }))
 }
 
-/// `update_goal` — stages a title change (or a no-title re-confirm) via
+/// `update_goal` — stages a title, note, completion, or checklist change via
 /// [`proposals::apply_update_preview`]. The staged row is the full proposed
 /// state, so every other field is carried over from the current row
 /// untouched. Errors: `task_not_found`, `invalid_title`, `preview_conflict`
@@ -610,6 +691,9 @@ fn update_goal(db: &Db, args: &UpdateGoalArgs) -> AppResult<serde_json::Value> {
     let mut input = carry_over_input(&current);
     if let Some(title) = &args.title {
         input.title = title.clone();
+    }
+    if let Some(note) = &args.note {
+        input.note = Some(note.clone());
     }
     if let Some(completed) = args.completed {
         input.completed = completed;
@@ -727,6 +811,44 @@ fn object_schema(properties: serde_json::Value, required: &[&str]) -> serde_json
     schema
 }
 
+/// Returns the 27 Goal domain tools split into `(12 eager core tools, 15 deferred specialized tools)`
+/// for Solaris Agent's static prefix + progressive discovery (`search_tools`).
+pub fn all_domain_tool_defs() -> (Vec<ToolDef>, Vec<ToolDef>) {
+    use crate::ai::tool_catalog as cat;
+    let eager = vec![
+        cat::def_list_cycles(),
+        def_get_cycle_context(),
+        def_get_task_details(),
+        cat::def_get_calendar(),
+        cat::def_get_pending_changes(),
+        def_create_goal(),
+        def_update_goal(),
+        def_delete_goal(),
+        def_update_goal_breakdown(),
+        cat::def_propose_task_organization(),
+        cat::def_propose_cycle(),
+        cat::def_propose_focus_block(),
+    ];
+    let deferred = vec![
+        def_get_period_context(),
+        def_get_planning_issues(),
+        def_start_review(),
+        cat::def_get_review_history(),
+        cat::def_propose_cycle_review(),
+        def_update_prioritization_breakdown(),
+        cat::def_propose_day_move(),
+        cat::def_list_reminders(),
+        cat::def_propose_reminder(),
+        cat::def_list_repeats(),
+        cat::def_propose_repeat(),
+        cat::def_list_trash(),
+        cat::def_propose_restore_trash(),
+        cat::def_get_settings(),
+        cat::def_propose_settings(),
+    ];
+    (eager, deferred)
+}
+
 fn def_get_cycle_context() -> ToolDef {
     ToolDef::new(
         "get_cycle_context",
@@ -741,9 +863,9 @@ fn def_get_cycle_context() -> ToolDef {
 fn def_get_task_details() -> ToolDef {
     ToolDef::new(
         "get_task_details",
-        "Read one task in full: every field, its subtasks as a Markdown checklist, \
-         the raw goal_breakdown value, the computed missing_fields list and the \
-         clarity flags.",
+        "Read one task in full: every field including note, its subtasks as a Markdown checklist, \
+         the raw goal_breakdown value, computed missing_fields, clarity flags, direct cross-plan \
+         linked children, and daily task continuity episodes.",
         object_schema(json!({ "task_id": { "type": "string" } }), &["task_id"]),
     )
 }
@@ -751,42 +873,51 @@ fn def_get_task_details() -> ToolDef {
 fn def_start_review() -> ToolDef {
     ToolDef::new(
         "start_review",
-        "Activate the cycle review for the current cycle: receive its facts \
+        "Activate the cycle review for the focused or explicitly identified cycle: receive its facts \
          (completion, focused time, linked lower-level items, unfinished items) \
          and the most recent previous review's conclusion, then walk the user \
          through the fixed review questions one at a time. Focus blocks \
          (sessions) do not support reviews.",
-        object_schema(json!({}), &[]),
+        object_schema(
+            json!({ "cycle_id": { "type": ["string", "null"], "description": "Omit for the focused cycle, or pass an existing cycle ID from list_cycles" } }),
+            &[],
+        ),
     )
 }
 
 fn def_create_goal() -> ToolDef {
-    ToolDef::new(
+    let mut def = ToolDef::new(
         "create_goal",
-        "Propose a new goal in the focused or explicitly identified cycle. Report it as pending GUI confirmation. An empty \
-         trailing row in the list is reused instead of appending.",
+        "Create a new goal or task in the focused or explicitly identified cycle, optionally with note, parent_id (same-cycle subtask or cross-level goal link), subtasks checklist, and root_color_key for a long-term or independent weekly goal. Applies immediately (status: \"applied\"); report it as created. An empty trailing row in the list is reused for root goals.",
         object_schema(
             json!({
                 "cycle_id": { "type": ["string", "null"], "description": "Omit for the focused cycle, or pass an existing cycle ID from list_cycles" },
                 "title": { "type": "string", "description": "the goal's title, in the user's language" },
+                "note": { "type": ["string", "null"], "description": "Optional note text attached to this task occurrence" },
+                "parent_id": { "type": ["string", "null"], "description": "Optional parent task ID (same-cycle subtask or valid cross-level parent goal)" },
+                "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
+                "root_color_key": {"enum":["red","amber","gold","green","teal","blue","indigo","plum",null],"description":"Optional color for a top-level long-term or independent weekly goal"},
                 "rationale": { "type": "string", "description": "why this goal, naming what the user said" },
             }),
             &["title", "rationale"],
         ),
-    )
+    );
+    def.input_schema["$defs"] = json!({"subtask":{"type":"object","properties":{"title":{"type":"string"},"completed":{"type":"boolean"},"children":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"}}},"required":["title","completed"],"additionalProperties":false}});
+    def
 }
 
 fn def_update_goal() -> ToolDef {
     let mut def = ToolDef::new(
         "update_goal",
-        "Propose title, completion state or a replacement checklist. Omitted fields are preserved. Read task details first. Report pending GUI confirmation, not an applied change.",
+        "Update a task's title, note, completion state, or replacement checklist immediately (status: \"applied\"). Omitted fields are preserved. Read task details first and report the completed change concisely.",
         object_schema(
             json!({
                 "task_id": { "type": "string" },
                 "title": { "type": "string", "minLength":1, "description": "Refined title; omit to preserve" },
+                "note": { "type": "string", "description": "Updated note text; empty string clears; omit to preserve" },
                 "completed": {"type":"boolean", "description":"Explicit desired completion state; never a toggle"},
                 "subtasks": {"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Full replacement checklist; [] clears. Read details before editing."},
-                "rationale": { "type": "string", "description": "what prompted the rename" },
+                "rationale": { "type": "string", "description": "what prompted the update" },
             }),
             &["task_id", "rationale"],
         ),
@@ -798,8 +929,8 @@ fn def_update_goal() -> ToolDef {
 fn def_delete_goal() -> ToolDef {
     ToolDef::new(
         "delete_goal",
-        "Propose removing a goal from the current cycle. The row stays visible and \
-         revertible until the user confirms; report the proposal as done.",
+        "Stage removing a goal from the current cycle for inline user confirmation (status: \"proposed\"). \
+         The row stays visible and revertible until the user confirms; report it as awaiting confirmation.",
         object_schema(
             json!({
                 "task_id": { "type": "string" },
@@ -861,6 +992,16 @@ fn def_update_prioritization_breakdown() -> ToolDef {
             &["update", "rationale"],
         ),
     )
+}
+
+fn def_load_skill() -> ToolDef {
+    ToolDef::new("load_skill", "Load the workflow that fits the user's current request. You may switch skills during a conversation. This changes the following turn's instructions and tools, not the selected plan or any task.", json!({"type":"object", "properties":{"name":{"type":"string", "enum":["coach","goal-clarification","long-term-planning","weekly-planning","daily-planning","prioritization","cycle-review","period-analysis","planning-issues"]}}, "required":["name"], "additionalProperties":false}))
+}
+fn def_get_period_context() -> ToolDef {
+    ToolDef::new("get_period_context", "Read exact inclusive calendar dates for a quarter, half-year, year or custom period, across all plans including archived ones. Ask first when boundaries are ambiguous. Facts are current snapshots, not past completion events. No plans are changed.", json!({"type":"object", "properties":{"start_date":{"type":"string","description":"YYYY-MM-DD inclusive"},"end_date":{"type":"string","description":"YYYY-MM-DD inclusive"},"question":{"type":"string","description":"The user's requested analysis dimensions"}},"required":["start_date","end_date","question"],"additionalProperties":false}))
+}
+fn def_get_planning_issues() -> ToolDef {
+    ToolDef::new("get_planning_issues", "Read deterministic issues in the focused or explicitly identified plan. Follow with context-based diagnosis using the planning-issues skill; do not score the user.", json!({"type":"object","properties":{"cycle_id":{"type":["string","null"],"description":"Omit for the focused cycle, or pass an existing cycle ID from list_cycles"}},"additionalProperties":false}))
 }
 
 // ---------------------------------------------------------------------------
@@ -1607,8 +1748,10 @@ mod tests {
     fn start_review_arguments_are_strict() {
         let (_dir, db) = db();
         let cycle = month_cycle(&db);
-        let outcome = run(&db, &cycle, "start_review", json!({ "cycle_id": "x" }));
+        let outcome = run(&db, &cycle, "start_review", json!({ "unknown": "x" }));
         assert_eq!(error_code(&outcome), "invalid_arguments");
+        let ok_explicit = run(&db, "", "start_review", json!({ "cycle_id": cycle }));
+        assert!(!ok_explicit.is_error);
     }
 
     // -- 5.6 strict arguments --------------------------------------------------
@@ -1698,7 +1841,7 @@ mod tests {
         let mut all = std::collections::BTreeSet::new();
         for skill in skills {
             let defs = registry.definitions(skill, true);
-            assert!(defs.len() <= 19);
+            assert!(defs.len() <= 24);
             assert!(registry.definitions(skill, false).is_empty());
             let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
             assert!(names.contains(&"load_skill"));
@@ -1724,7 +1867,10 @@ mod tests {
                 all.insert(def.name);
             }
         }
-        assert_eq!(all.len(), 24);
+        assert_eq!(all.len(), 28);
+        let (eager, deferred) = all_domain_tool_defs();
+        assert_eq!(eager.len(), 12);
+        assert_eq!(deferred.len(), 15);
     }
 
     // -- write tools respect ended cycles via the service rule -----------------
@@ -1751,14 +1897,139 @@ mod tests {
         );
         assert_eq!(error_code(&outcome), "cycle_ended");
     }
-}
 
-fn def_load_skill() -> ToolDef {
-    ToolDef::new("load_skill", "Load the workflow that fits the user's current request. You may switch skills during a conversation. This changes the following turn's instructions and tools, not the selected plan or any task.", json!({"type":"object", "properties":{"name":{"type":"string", "enum":["coach","goal-clarification","long-term-planning","weekly-planning","daily-planning","prioritization","cycle-review","period-analysis","planning-issues"]}}, "required":["name"], "additionalProperties":false}))
-}
-fn def_get_period_context() -> ToolDef {
-    ToolDef::new("get_period_context", "Read exact inclusive calendar dates for a quarter, half-year, year or custom period, across all plans including archived ones. Ask first when boundaries are ambiguous. Facts are current snapshots, not past completion events. No plans are changed.", json!({"type":"object", "properties":{"start_date":{"type":"string","description":"YYYY-MM-DD inclusive"},"end_date":{"type":"string","description":"YYYY-MM-DD inclusive"},"question":{"type":"string","description":"The user's requested analysis dimensions"}},"required":["start_date","end_date","question"],"additionalProperties":false}))
-}
-fn def_get_planning_issues() -> ToolDef {
-    ToolDef::new("get_planning_issues", "Read deterministic issues in the focused plan. Follow with context-based diagnosis using the planning-issues skill; do not score the user.", json!({"type":"object","properties":{},"additionalProperties":false}))
+    #[test]
+    fn upgraded_tools_cover_notes_links_overlaps_trash_and_global_pending() {
+        let (_dir, db) = db();
+        let month = month_cycle(&db);
+        let week = week_cycle(&db, &month);
+        let day = day_cycle(&db, &week);
+
+        // create_goal with note + root_color_key + subtasks
+        let created = run(
+            &db,
+            &month,
+            "create_goal",
+            json!({
+                "title": "Ship SDK integration",
+                "note": "Initial context note",
+                "root_color_key": "teal",
+                "subtasks": [{"title": "Wire server", "completed": false}],
+                "rationale": "User defined Q4 milestone"
+            }),
+        );
+        assert!(!created.is_error, "{created:?}");
+        let goal_id = created.result["task_id"].as_str().unwrap().to_string();
+        proposals::keep_task_preview(&db, &goal_id).unwrap();
+        let saved_goal = row(&db, &goal_id);
+        assert_eq!(saved_goal.note, "Initial context note");
+        assert_eq!(saved_goal.root_color_key.as_deref(), Some("teal"));
+        assert_eq!(saved_goal.subtasks.len(), 1);
+
+        // update_goal with note stages cleanly and undo restores previous note
+        let updated = run(
+            &db,
+            &month,
+            "update_goal",
+            json!({
+                "task_id": goal_id,
+                "note": "Updated note draft",
+                "rationale": "User added context"
+            }),
+        );
+        assert!(!updated.is_error, "{updated:?}");
+        assert_eq!(row(&db, &goal_id).note, "Updated note draft");
+        proposals::undo_task_preview(&db, &goal_id).unwrap();
+        assert_eq!(row(&db, &goal_id).note, "Initial context note");
+
+        // create_goal with cross-level parent_id (week -> month)
+        let week_task = run(
+            &db,
+            &week,
+            "create_goal",
+            json!({
+                "title": "Finish runtime bridge",
+                "parent_id": goal_id,
+                "rationale": "Weekly slice of milestone"
+            }),
+        );
+        assert!(!week_task.is_error, "{week_task:?}");
+        let week_task_id = week_task.result["task_id"].as_str().unwrap().to_string();
+        proposals::keep_task_preview(&db, &week_task_id).unwrap();
+        assert_eq!(row(&db, &week_task_id).parent_id.as_deref(), Some(goal_id.as_str()));
+
+        // get_task_details returns direct_linked_children and continuity
+        let details = run(&db, &month, "get_task_details", json!({ "task_id": goal_id }));
+        assert!(!details.is_error);
+        assert_eq!(details.result["direct_linked_children"].as_array().unwrap().len(), 1);
+        assert!(details.result["continuity"].is_null());
+
+        // get_pending_changes works with empty focused cycle_id
+        let pending = run(&db, "", "get_pending_changes", json!({}));
+        assert!(!pending.is_error, "{pending:?}");
+        assert!(pending.result["actions"].is_array());
+        assert!(pending.result["all_task_previews"].is_array());
+
+        // get_planning_issues supports explicit cycle_id and rejects empty focus + empty arg
+        let missing_cycle = run(&db, "", "get_planning_issues", json!({}));
+        assert_eq!(error_code(&missing_cycle), "cycle_required");
+        let explicit_issues = run(&db, "", "get_planning_issues", json!({ "cycle_id": month }));
+        assert!(!explicit_issues.is_error, "{explicit_issues:?}");
+
+        // get_calendar includes overlaps
+        let s1 = add_session(
+            &db,
+            &AddSessionArgs {
+                task_id: None,
+                day_cycle_id: day.clone(),
+                title: "Block A".into(),
+                duration_ms: Some(60 * 60_000),
+                position: None,
+            },
+            1,
+        )
+        .unwrap()
+        .value;
+        let s2 = add_session(
+            &db,
+            &AddSessionArgs {
+                task_id: None,
+                day_cycle_id: day.clone(),
+                title: "Block B".into(),
+                duration_ms: Some(60 * 60_000),
+                position: None,
+            },
+            2,
+        )
+        .unwrap()
+        .value;
+        let date_str = {
+            let conn = db.pool().get().unwrap();
+            cycles_repo::require(&conn, &day).unwrap().starts_on.unwrap()
+        };
+        let t0 = actions::timestamp(&format!("{date_str}T10:00:00+08:00")).unwrap();
+        let t1 = actions::timestamp(&format!("{date_str}T10:30:00+08:00")).unwrap();
+        crate::service::calendar::set_session_schedule(&db, &s1.id, Some(t0), None).unwrap();
+        crate::service::calendar::set_session_schedule(&db, &s2.id, Some(t1), None).unwrap();
+        let cal = run(
+            &db,
+            &day,
+            "get_calendar",
+            json!({ "start_date": date_str, "end_date": date_str }),
+        );
+        assert!(!cal.is_error, "{cal:?}");
+        let cal_day = cal.result["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["date"] == date_str)
+            .unwrap();
+        assert_eq!(cal_day["overlaps"].as_array().unwrap().len(), 1);
+
+        // list_trash and get_review_history work cleanly
+        let trash = run(&db, "", "list_trash", json!({}));
+        assert!(!trash.is_error);
+        let history = run(&db, "", "get_review_history", json!({ "cycle_id": month }));
+        assert!(!history.is_error);
+    }
 }

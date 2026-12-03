@@ -47,16 +47,29 @@ fn manual_creation_spreads_long_term_root_colors_and_leaves_other_levels_uncolor
 
     let week = create_week(&db.db, &month.id, TODAY);
     let weekly = add_task(&db.db, &week.id, "Weekly", NOW + 5);
-    tasks::set_task_parent_link(&db.db, &weekly.id, Some(&first.id)).unwrap();
+    assert_eq!(
+        weekly.root_color_key.as_deref(),
+        Some("green"),
+        "independent weekly roots get the next unused palette color after long-term goals"
+    );
+
+    // Linking a weekly task to a long-term goal clears its own color so it inherits the long-term color.
+    let linked_weekly = tasks::set_task_parent_link(&db.db, &weekly.id, Some(&first.id))
+        .unwrap()
+        .value;
+    assert_eq!(linked_weekly.root_color_key, None);
+
+    // Unlinking restores an automatic color on the now-independent weekly task.
+    let unlinked_weekly = tasks::set_task_parent_link(&db.db, &weekly.id, None)
+        .unwrap()
+        .value;
+    assert_eq!(unlinked_weekly.root_color_key.as_deref(), Some("green"));
+
     let day = create_day(&db.db, &week.id, TODAY, NOW + 6);
     let daily = add_task(&db.db, &day.id, "Daily", NOW + 7);
     tasks::set_task_parent_link(&db.db, &daily.id, Some(&weekly.id)).unwrap();
     let later = add_task(&db.db, LATER_CYCLE_ID, "Later", NOW + 8);
 
-    assert_eq!(
-        weekly.root_color_key, None,
-        "weekly rows inherit through links"
-    );
     assert_eq!(
         daily.root_color_key, None,
         "daily rows inherit through links"
@@ -119,6 +132,37 @@ fn same_cycle_nesting_clears_child_color_but_cross_cycle_link_keeps_parent_color
         .value;
     assert_eq!(nested.parent_id.as_deref(), Some(parent.id.as_str()));
     assert_eq!(nested.root_color_key, None);
+
+    // Outdenting a nested long-term goal back to top-level restores a palette color.
+    let outdented = tasks::set_task_parent_link(&db.db, &child.id, None)
+        .unwrap()
+        .value;
+    assert!(outdented.root_color_key.is_some());
+
+    // Explicit root_color_key is rejected on Later and on nested tasks.
+    assert!(tasks::add_task(
+        &db.db,
+        &AddTaskArgs {
+            cycle_id: LATER_CYCLE_ID.into(),
+            title: "Later colored".into(),
+            root_color_key: Some("blue".into()),
+            ..Default::default()
+        },
+        NOW + 10,
+    )
+    .is_err());
+    assert!(tasks::add_task(
+        &db.db,
+        &AddTaskArgs {
+            cycle_id: month.id.clone(),
+            title: "Nested colored".into(),
+            parent_id: Some(parent.id.clone()),
+            root_color_key: Some("blue".into()),
+            ..Default::default()
+        },
+        NOW + 11,
+    )
+    .is_err());
 
     let week = create_week(&db.db, &month.id, TODAY);
     let weekly = add_task(&db.db, &week.id, "Weekly", NOW + 2);
@@ -189,4 +233,47 @@ fn ai_preview_reuses_or_creates_colored_roots_and_rejection_restores_state() {
     .unwrap()
     .value;
     assert!(fresh.root_color_key.is_some());
+}
+
+#[test]
+fn ai_weekly_creation_colors_independent_tasks_and_inherits_when_linked() {
+    let db = TestDb::open();
+    let month = create_long_term(&db.db, TODAY, 1);
+    let lt_goal = add_task(&db.db, &month.id, "Long-term Goal", NOW);
+    assert_eq!(lt_goal.root_color_key.as_deref(), Some("red"));
+
+    let week = create_week(&db.db, &month.id, TODAY);
+    let independent = proposals::apply_upsert_preview(
+        &db.db,
+        &week.id,
+        &TaskInput {
+            title: "Independent weekly goal".into(),
+            ..Default::default()
+        },
+        NOW + 1,
+    )
+    .unwrap()
+    .value;
+    assert_eq!(
+        independent.root_color_key.as_deref(),
+        Some("amber"),
+        "independent AI weekly tasks avoid active long-term colors"
+    );
+
+    let linked = proposals::apply_upsert_preview(
+        &db.db,
+        &week.id,
+        &TaskInput {
+            title: "Linked weekly goal".into(),
+            parent_id: Some(lt_goal.id.clone()),
+            ..Default::default()
+        },
+        NOW + 2,
+    )
+    .unwrap()
+    .value;
+    assert_eq!(
+        linked.root_color_key, None,
+        "weekly tasks linked to a long-term goal inherit the long-term color instead of allocating their own"
+    );
 }

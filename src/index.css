@@ -4,6 +4,7 @@
 @import "@fontsource/ibm-plex-sans/600.css";
 @import "@fontsource/ibm-plex-sans/700.css";
 @import "tailwindcss";
+@import "./styles/arc-bridge.css";
 
 @source "../node_modules/streamdown/dist/*.js";
 
@@ -34,11 +35,13 @@
   --color-focus: #2f62a3;
   --surface-focus: #eef5ff;
 
-  /* 暖色强调、危险、待确认 */
+  /* 暖色强调、危险、成功、待确认 */
   --color-accent: #e85c2a;
   --color-accent-strong: #bd4520; /* 小字暖色，保对比度 */
   --color-danger: #d92d20;
   --surface-danger: #fff0ee;
+  --color-success: #1f7a4c;
+  --surface-success: #eef8f2;
   --surface-proposal: #fdf3ec;
 
   /* The native title bar, where present, sits outside this client height. */

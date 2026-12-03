@@ -30,6 +30,7 @@ fn temporary_database_reopens_with_committed_and_coach_preview_state() {
     };
     let preview_input = TaskInput {
         title: "Coach proposed title".into(),
+        note: None,
         subtasks: preview_target.subtasks.clone(),
         completed: preview_target.completed,
         goal_breakdown: preview_target.goal_breakdown.clone(),

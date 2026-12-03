@@ -121,7 +121,7 @@ export function TaskDetailDialog({
           readOnly={locked}
           rows={6}
           placeholder={t("task.detailNotePlaceholder")}
-          className="w-full min-h-32 resize-y rounded-md border border-control bg-content px-3 py-2 text-body text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/20 read-only:bg-surface"
+          className="w-full min-h-32 resize-y rounded-md border border-control bg-content px-3 py-2 text-body text-primary outline-none focus:border-focus focus:ring-2 focus:ring-focus/20 read-only:bg-subtle"
         />
         {error && <p role="alert" className="text-caption text-danger">{error}</p>}
         {!locked && <div>
@@ -140,7 +140,7 @@ export function TaskDetailDialog({
           </div>
           <ol className="mt-3 space-y-3">
             {historyItems(selected.records.filter((record) => record.task_id !== task.id)).map((item) => item.kind === "note"
-              ? <li key={item.record.task_id} className="rounded-md bg-surface px-3 py-2">
+              ? <li key={item.record.task_id} className="rounded-md bg-subtle px-3 py-2">
                 <div className="flex items-center justify-between gap-2 text-caption text-secondary">
                   <time dateTime={item.record.date}>{item.record.date}</time>
                   {item.record.completed && <span>{t("task.detailFinished")}</span>}

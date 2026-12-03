@@ -1,0 +1,113 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  max-width: 240px;
+  padding: 0 4px 0 8px;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--foreground);
+  font-family: var(--font-body);
+  font-size: var(--arc-text-xs);
+  transition:
+    background-color var(--duration-instant) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.pill[data-status="needs-input"] {
+  border-color: color-mix(in oklab, var(--warning) 45%, var(--border));
+  background: var(--warning-soft);
+}
+
+.openButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.pill[data-status="needs-input"] .orb {
+  color: var(--warning);
+}
+
+.spinner {
+  animation: arc-status-spin 1s linear infinite;
+}
+
+@keyframes arc-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.timer {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.stopButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-instant) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-spring) var(--ease-spring);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stopButton:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+}
+
+.stopButton:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill,
+  .stopButton {
+    transition: none;
+  }
+  .spinner {
+    animation: none;
+  }
+}

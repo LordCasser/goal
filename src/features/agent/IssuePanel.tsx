@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { qk } from "../../lib/events";
-import { dismissPlanningIssue, getPlanningIssueReport, getAiAvailability, type PlanningIssue, type PlanningIssueReport } from "../../lib/ipc";
+import { dismissPlanningIssue, getPlanningIssueReport, getAiAvailability, type CoachReference, type PlanningIssue, type PlanningIssueReport } from "../../lib/ipc";
 import { errorMessage, formatDate, useTranslation } from "../../lib/i18n";
 import { Button, Popover, PopoverItem } from "../../ui";
 import { AI_AVAILABILITY_KEY } from "./PlanWithAI";
@@ -13,7 +13,7 @@ export type IssuePanelProps = {
   cycleId: string;
   onClose: () => void;
   onLocateTask?: (cycleId: string, taskId: string) => void;
-  onDiscuss?: (cycleId: string, prompt: string, taskId: string | null) => void;
+  onDiscuss?: (cycleId: string, reference: CoachReference) => void;
   onOpenSettings?: () => void;
 };
 const REASONS = [
@@ -74,7 +74,19 @@ export function IssuePanel({ cycleId, onClose, onLocateTask, onDiscuss, onOpenSe
         : issues.length ? <ul className="space-y-3">{issues.map((issue) => <IssueRow key={`${issue.issue_type}:${issue.task_id ?? ""}`} issue={issue}
           disabled={dismiss.isPending} onDismiss={(reason) => dismiss.mutate({issue, reason})}
           onLocate={issue.task_id && onLocateTask ? () => onLocateTask(cycleId, issue.task_id!) : undefined}
-          onDiscuss={onDiscuss ? () => { const text = localizedIssueText(issue, t); onDiscuss(cycleId, t("issue.discussPrompt", { target: issue.task_title ? `「${issue.task_title}」` : t("issue.currentPlan"), title: text.title, detail: text.detail }), issue.task_id); } : undefined}/>)}</ul>
+          onDiscuss={onDiscuss ? () => {
+            const text = localizedIssueText(issue, t);
+            onDiscuss(cycleId, {
+              id: `issue:${issue.issue_type}:${issue.task_id ?? cycleId}`,
+              kind: "issue",
+              title: issue.task_title ?? t("issue.currentPlan"),
+              badge: text.title,
+              detail: text.detail,
+              cycle_id: cycleId,
+              task_id: issue.task_id,
+              issue_type: issue.issue_type,
+            });
+          } : undefined}/>)}</ul>
         : !busy && !inspect.isError && <div className="py-4 text-menu text-secondary">{empty ? t("issue.emptyAdd") : completed ? (data?.ignored_count ? t("issue.emptyHandled") : t("issue.emptyResult")) : t("issue.noRuleIssues")}</div>}
       {!!data?.ignored_count && <p className="mt-4 text-caption text-hint">{t("issue.ignored", { count: data.ignored_count })}</p>}
       {dismiss.isError && <p role="alert" className="mt-3 text-caption text-danger">{t("issue.dismissFailed", { message: errorMessage(dismiss.error) })}</p>}
@@ -90,7 +102,7 @@ function IssueRow({issue,disabled,onDismiss,onLocate,onDiscuss}:{
   const [open,setOpen] = useState(false);
   const { title: localizedTitle, detail: localizedDetail } = localizedIssueText(issue, t);
   return <li className="rounded-lg border border-light px-3 py-3">
-    <div className="mb-2 flex items-center gap-2 text-[11px] text-hint"><span className={issue.source === "ai" ? "text-focus" : "text-secondary"}>{issue.source === "ai" ? t("issue.aiSuggestion") : t("issue.ruleHint")}</span><span aria-hidden="true">·</span><span>{localizedTitle}</span></div>
+    <div className="mb-1.5 flex items-center gap-2 text-[11px] text-hint"><span className={issue.source === "ai" ? "text-focus" : "text-secondary"}>{issue.source === "ai" ? t("issue.aiSuggestion") : t("issue.ruleHint")}</span></div>
     <p className="break-words text-menu font-medium text-primary">{localizedTitle}</p>
     {issue.task_title && <p className="mt-1 truncate text-caption text-hint" title={issue.task_title}>{issue.task_title}</p>}
     <p className="mt-2 whitespace-pre-wrap break-words text-menu leading-relaxed text-secondary">{localizedDetail}</p>

@@ -6,7 +6,7 @@
 
 Goal is a local-first personal planning app that keeps long-term goals, weekly plans, daily plans, and focus blocks on one continuous path. Tasks can exist independently or be linked to weekly and long-term goals; long-term goal colors carry through those relationships in Workspace and Calendar.
 
-The current target release is `v0.1.8`. The desktop app, window, system menus, and installers consistently use **Goal**.
+The current target release is `v0.2.0`. The desktop app, window, system menus, and installers consistently use **Goal**.
 
 ## Features
 
@@ -16,12 +16,12 @@ The current target release is `v0.1.8`. The desktop app, window, system menus, a
 - Create long-term goals with or without a fixed end date, and choose progress checks independently.
 - See directly linked child tasks and their plan dates in task details; use consistent in-app date and time pickers.
 - View daily plans in Calendar month/week views, then arrange focus blocks in the one-day Plan and Schedule views.
-- Configure your own cloud or local models (BYOK), with support for Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses API formats.
-- Use Coach for planning, goal clarification, prioritization, retrospectives, and time-block analysis. Operations that change local data go through a preview and confirmation flow first.
+- Configure your own cloud or local models (BYOK), with support for Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses API formats (including per-model protocol and base URL overrides).
+- Use Coach (powered by Solaris Agent) for planning, goal clarification, prioritization, retrospectives, and time-block analysis — with live streaming, reference chips, interrupt-and-send mid-turn corrections, and inline confirmations for sensitive actions.
 - Review rule-based planning Issues; after configuring and testing a model, run AI checks and dismiss or locate issues one at a time.
 - Switch between Simplified Chinese and English, and configure the light theme, week start day, log level, and Coach context retention in Settings.
 
-Voice input, cloud sync, and automatic updates are not available in `v0.1.8`. The app has no account system or telemetry; AI requests are made only when a user configures and invokes a provider.
+Voice input, cloud sync, and automatic updates are not available in `v0.2.0`. The app has no account system or telemetry; AI requests are made only when a user configures and invokes a provider.
 
 ## Downloads
 
@@ -48,7 +48,7 @@ Gatekeeper may block the first launch. After confirming the package source and c
 
 ## Development
 
-Requires Node.js `>=22.12.0` and Rust `>=1.88`.
+Requires Node.js `>=22.12.0` and Rust `>=1.89`.
 
 ```sh
 npm ci

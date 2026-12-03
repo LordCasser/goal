@@ -43,8 +43,16 @@ impl RealProvider {
     ) -> SamplingRequest {
         SamplingRequest {
             connection: self.resolved.config.connection.clone(),
-            base_url: self.resolved.config.base_url.clone(),
-            api_format: sampling_api_format(self.resolved.config.api_format),
+            base_url: self
+                .resolved
+                .model
+                .effective_base_url(&self.resolved.config)
+                .to_owned(),
+            api_format: sampling_api_format(
+                self.resolved
+                    .model
+                    .effective_api_format(&self.resolved.config),
+            ),
             model: self.resolved.model.model_id.clone(),
             api_key: self.resolved.api_key.clone(),
             extra_headers: self.resolved.extra_headers.clone(),
@@ -118,8 +126,11 @@ fn build_agent_request(
     });
     Ok(SamplingRequest {
         connection: resolved.config.connection.clone(),
-        base_url: resolved.config.base_url.clone(),
-        api_format: sampling_api_format(resolved.config.api_format),
+        base_url: resolved
+            .model
+            .effective_base_url(&resolved.config)
+            .to_owned(),
+        api_format: sampling_api_format(resolved.model.effective_api_format(&resolved.config)),
         model: resolved.model.model_id.clone(),
         api_key: resolved.api_key.clone(),
         extra_headers: resolved.extra_headers.clone(),
@@ -321,6 +332,8 @@ mod tests {
             input_types: vec![crate::providers::config::InputType::Text],
             output_types: vec![crate::providers::config::OutputType::Text],
             supports_tools: tools_supported,
+            api_format: None,
+            base_url: None,
         };
         ResolvedProvider {
             config: crate::providers::config::ProviderConfig {

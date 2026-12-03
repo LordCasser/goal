@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Popover, PopoverItem } from "../../ui";
-import { setTaskParentLink, type TaskNode } from "../../lib/ipc";
+import { ROOT_COLOR_KEYS, setTaskParentLink, setTaskRootColor, type RootColorKey, type TaskNode } from "../../lib/ipc";
 import { invalidateTasks, useActionError } from "./actions";
-import { canAssignParent, dailyGoal, taskColor, type RelationView } from "./relations";
+import { canAssignParent, dailyTooltipTarget, ROOT_PALETTE, taskColor, type RelationView } from "./relations";
 import { useTranslation } from "../../lib/i18n";
 
 export function ParentGoalPicker({ task, relations, locked, nested, descriptionId }: {
@@ -31,11 +31,22 @@ export function ParentGoalPicker({ task, relations, locked, nested, descriptionI
     }
     setSaving(false);
   };
+  const pickColor = async (colorKey: RootColorKey | null) => {
+    setSaving(true);
+    const updated = await run(() => setTaskRootColor(task.id, colorKey));
+    if (updated) {
+      invalidateTasks(qc, task.cycle_id);
+      setOpen(false);
+    }
+    setSaving(false);
+  };
+  const canPickOwnColor = !daily && !nested && !parent;
+  const currentColorKey = task.root_color_key as RootColorKey | null;
   return <>
     <button ref={anchorRef} type="button" data-parent-picker className="task-color-control"
       aria-label={parent ? t("parent.change", { title: task.title }) : t("parent.link", { title: task.title, parent: parentLabel })}
       aria-describedby={descriptionId}
-      title={dailyGoal(task, relations.tasks, relations.cycles) ? undefined : parent ? t("parent.linked", { title: parent.title }) : t("parent.linkA", { parent: parentLabel })}
+      title={dailyTooltipTarget(task, relations.tasks, relations.cycles) ? undefined : parent ? t("parent.linked", { title: parent.title }) : t("parent.linkA", { parent: parentLabel })}
       aria-haspopup="menu" aria-expanded={open}
       onMouseEnter={() => relations.preview(task.id)} onMouseLeave={() => relations.preview(null)}
       onClick={() => setOpen(!open)}>
@@ -61,6 +72,35 @@ export function ParentGoalPicker({ task, relations, locked, nested, descriptionI
         </div>
         {parent && <PopoverItem disabled={locked || saving} className="border-t border-light" onSelect={() => void choose(null)}>{t("parent.unlink", { parent: linkedParentLabel })}</PopoverItem>}
       </>}
+      {canPickOwnColor && (
+        <div className="flex items-center gap-1.5 border-t border-light px-3 py-2">
+          <span className="mr-auto text-caption text-secondary">{t("task.goalColor")}</span>
+          {ROOT_COLOR_KEYS.map((key) => (
+            <button
+              key={key}
+              type="button"
+              disabled={locked || saving}
+              aria-label={t(`task.color.${key}`)}
+              aria-pressed={currentColorKey === key}
+              title={t(`task.color.${key}`)}
+              onClick={() => void pickColor(key)}
+              className={`h-4 w-4 shrink-0 cursor-pointer rounded-full transition-transform hover:scale-110 disabled:cursor-not-allowed disabled:opacity-45 ${currentColorKey === key ? "ring-2 ring-focus ring-offset-1" : ""}`}
+              style={{ backgroundColor: ROOT_PALETTE[key] }}
+            />
+          ))}
+          <button
+            type="button"
+            disabled={locked || saving}
+            aria-label={t("task.noColor")}
+            aria-pressed={currentColorKey === null}
+            title={t("task.noColor")}
+            onClick={() => void pickColor(null)}
+            className={`flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-control text-[10px] leading-none text-hint transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 ${currentColorKey === null ? "ring-2 ring-focus ring-offset-1" : ""}`}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      )}
       <PopoverItem className="border-t border-light" onSelect={() => { relations.select(task.id); setOpen(false); }}>{t("parent.connections")}</PopoverItem>
       {saving && <p role="status" className="px-3 py-2 text-caption text-secondary">{t("parent.saving")}</p>}
       {error && <p role="alert" className="px-3 py-2 text-caption text-danger">{error}</p>}

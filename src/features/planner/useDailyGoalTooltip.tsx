@@ -2,12 +2,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import type { TaskNode } from "../../lib/ipc";
 import { useTranslation } from "../../lib/i18n";
-import { dailyGoal, taskColor, type RelationView } from "./relations";
+import { dailyTooltipTarget, taskColor, type RelationView } from "./relations";
 
 /** Read-only context belongs beside the daily row, even with its goal offscreen. */
 export function useDailyGoalTooltip(task: TaskNode, relations: RelationView | undefined, active: boolean, anchorRef: RefObject<HTMLElement | null>) {
   const id = useId();
-  const target = relations ? dailyGoal(task, relations.tasks, relations.cycles) : null;
+  const target = relations ? dailyTooltipTarget(task, relations.tasks, relations.cycles) : null;
   const enabled = active && !!task.title.trim() && !task.proposal && target !== null;
   const [phase, setPhase] = useState<"closed" | "waiting" | "open" | "closing">("closed");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -111,14 +111,14 @@ export function useDailyGoalTooltip(task: TaskNode, relations: RelationView | un
     rowProps,
     descriptionId: visible ? id : undefined,
     tooltip: visible && target && relations ? <DailyGoalCard id={id} anchorRef={anchorRef} panelRef={panelRef}
-      goal={target.goal} via={target.via} color={taskColor(target.goal, relations.tasks)} closing={phase === "closing"}
+      goal={target.goal} via={target.via} kind={target.kind} color={taskColor(target.goal, relations.tasks)} closing={phase === "closing"}
       onMouseEnter={() => { cancel(); setPhase("open"); }} onMouseLeave={leave} /> : null,
   };
 }
 
-function DailyGoalCard({ id, anchorRef, panelRef, goal, via, color, closing, onMouseEnter, onMouseLeave }: {
+function DailyGoalCard({ id, anchorRef, panelRef, goal, via, kind, color, closing, onMouseEnter, onMouseLeave }: {
   id: string; anchorRef: RefObject<HTMLElement | null>; panelRef: RefObject<HTMLDivElement | null>;
-  goal: TaskNode; via: TaskNode | null; color: string | null; closing: boolean;
+  goal: TaskNode; via: TaskNode | null; kind: "month" | "week"; color: string | null; closing: boolean;
   onMouseEnter: () => void; onMouseLeave: () => void;
 }) {
   const { t } = useTranslation("planning");
@@ -152,7 +152,7 @@ function DailyGoalCard({ id, anchorRef, panelRef, goal, via, color, closing, onM
     style={{ left: position.left, top: position.top, maxHeight: "min(320px, calc(100dvh - 20px))", "--goal-color": color ?? "var(--border-control)" } as CSSProperties}>
     <p className="mb-2 flex items-center gap-1.5 text-caption text-secondary">
       <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>
-      {t("goalHint.label")}
+      {t(kind === "week" ? "goalHint.weeklyLabel" : "goalHint.label")}
     </p>
     <div className="flex items-start gap-2.5">
       <span aria-hidden="true" className="mt-1 h-3.5 w-1.5 shrink-0 rounded-[3px] bg-[var(--goal-color)]" />

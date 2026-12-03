@@ -82,21 +82,29 @@ describe("task row actions", () => {
     act(() => field.blur());
     expect(field.style.height).toBe("28px");
   });
-  it("renders a note as a full-width card section without a label or icon", async () => {
+  it("renders a note quietly aligned under the task title without a boxed card", async () => {
     const item = { ...task("Has note"), note: "A concise note for this task." };
-    mocks.getEditorWorkspace.mockResolvedValue({ tasks: [item, task("No note"), empty] });
+    const done = { ...task("Done with note"), completed: true, note: "Completed task note." };
+    mocks.getEditorWorkspace.mockResolvedValue({ tasks: [item, done, task("No note"), empty] });
     mount();
     const noted = (await screen.findByDisplayValue("Has note")).closest("[data-task-id]") as HTMLElement;
     const note = noted.querySelector('[role="note"]') as HTMLElement;
     expect(note).toBeTruthy();
     expect(note.parentElement).toBe(noted);
-    expect(note.className).toContain("w-full");
-    expect(note.className).toContain("px-3");
+    expect(noted.className).not.toContain("border-light");
+    expect(note.className).toContain("pl-[74px]");
+    expect(note.className).not.toContain("bg-subtle");
+    expect(note.className).not.toContain("border-t");
     expect(note.querySelector("svg")).toBeNull();
     expect(note.textContent).toBe("A concise note for this task.");
     expect(note.querySelector("p")?.className).toContain("text-[12px]");
+    expect(note.querySelector("p")?.className).toContain("text-secondary");
     expect(noted.querySelector('[role="checkbox"]')).toBeTruthy();
     expect(noted.querySelector("[data-task-drag-handle]")).toBeTruthy();
+
+    const completedRow = (await screen.findByDisplayValue("Done with note")).closest("[data-task-id]") as HTMLElement;
+    expect(completedRow.querySelector('[role="note"] p')?.className).toContain("text-hint");
+
     const compact = (await screen.findByDisplayValue("No note")).closest("[data-task-id]") as HTMLElement;
     expect(compact.querySelector('[role="note"]')).toBeNull();
   });

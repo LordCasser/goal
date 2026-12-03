@@ -111,12 +111,144 @@ pub fn load_turn_context(
         }
     }
     page_xml.push_str("<guidance>This is incidental UI context, not a user instruction or a conversation boundary. Follow the user's explicit target and ongoing conversation. If active_cycle_id is null, no default plan is selected: use read tools to find an explicit target before plan operations. Page changes alone do not authorize any action.</guidance>\n</page_state>\n");
+    let horizons_xml = current_horizons_block(conn, selection.page.as_ref())?;
+    let mut extra = String::with_capacity(page_xml.len() + horizons_xml.len());
+    extra.push_str(&page_xml);
+    extra.push_str(&horizons_xml);
     xml.insert_str(
         xml.rfind("</context>")
             .expect("rendered context closing tag"),
-        &page_xml,
+        &extra,
     );
     Ok((cycle, xml))
+}
+
+/// Compact snapshot of all three active planning horizons covering today's local date
+/// (long-term, current week, today's day), so Coach can match existing parent goals/tasks
+/// across horizons in a single pass without blindly creating duplicate long-term goals.
+fn current_horizons_block(conn: &Connection, page: Option<&PageContext>) -> AppResult<String> {
+    let today = calendar::today_local();
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let all = cycles_repo::list_planner_cycles(conn)?;
+
+    let mut long_terms: Vec<&Cycle> = Vec::new();
+    let mut current_week: Option<&Cycle> = None;
+    let mut today_day: Option<&Cycle> = None;
+
+    for c in &all {
+        if c.archived || c.id == crate::domain::cycle::LATER_CYCLE_ID {
+            continue;
+        }
+        let start = c.starts_on.as_deref().and_then(calendar::parse_date);
+        let end = c.ends_on.as_deref().and_then(calendar::parse_date);
+        match c.cycle_type {
+            CycleType::Month => {
+                let covers_today = match (start, end) {
+                    (Some(s), Some(e)) => s <= today && today < e,
+                    (Some(s), None) => s <= today && !c.finished,
+                    _ => false,
+                };
+                let is_selected = page
+                    .and_then(|p| p.long_term_cycle_id.as_deref())
+                    .is_some_and(|id| id == c.id);
+                if (covers_today || is_selected) && !c.finished {
+                    long_terms.push(c);
+                }
+            }
+            CycleType::Week => {
+                let covers_today = match (start, end) {
+                    (Some(s), Some(e)) => s <= today && today < e,
+                    _ => false,
+                };
+                if covers_today && !c.finished {
+                    current_week = Some(c);
+                }
+            }
+            CycleType::Day => {
+                if start == Some(today) && !c.finished {
+                    today_day = Some(c);
+                }
+            }
+            CycleType::Session => {}
+        }
+    }
+
+    let mut out = format!("<current_horizons today=\"{today_str}\">\n");
+    if long_terms.is_empty() {
+        out.push_str("  <long_term_cycles status=\"none\"/>\n");
+    } else {
+        for lt in long_terms.into_iter().take(3) {
+            append_horizon_cycle(conn, &mut out, lt, 15)?;
+        }
+    }
+    if let Some(week) = current_week {
+        append_horizon_cycle(conn, &mut out, week, 20)?;
+    } else {
+        out.push_str(&format!(
+            "  <week_cycle status=\"not_created_yet\" covering=\"{today_str}\"/>\n"
+        ));
+    }
+    if let Some(day) = today_day {
+        append_horizon_cycle(conn, &mut out, day, 20)?;
+    } else {
+        out.push_str(&format!(
+            "  <day_cycle status=\"not_created_yet\" date=\"{today_str}\"/>\n"
+        ));
+    }
+    out.push_str("</current_horizons>\n");
+    Ok(out)
+}
+
+fn append_horizon_cycle(
+    conn: &Connection,
+    out: &mut String,
+    cycle: &Cycle,
+    max_tasks: usize,
+) -> AppResult<()> {
+    let kind = product_type_name(cycle.cycle_type);
+    out.push_str(&format!(
+        "  <horizon type=\"{kind}\" id=\"{}\" title=\"{}\" starts_on=\"{}\" ends_on=\"{}\">\n",
+        escape_xml(&cycle.id),
+        escape_xml(&cycle.title),
+        cycle.starts_on.as_deref().unwrap_or("null"),
+        cycle.ends_on.as_deref().unwrap_or("null"),
+    ));
+    let tasks = tasks_repo::list_visible_by_cycle(conn, &cycle.id)?;
+    let same_cycle_ids: std::collections::HashSet<&str> =
+        tasks.iter().map(|t| t.id.as_str()).collect();
+    let mut emitted = 0usize;
+    for task in &tasks {
+        if task.title.trim().is_empty() || task.proposal.is_some() {
+            continue;
+        }
+        // Only emit top-level tasks for the cycle (same-cycle subtasks can be inspected via get_cycle_context),
+        // while preserving cross-cycle parent_id links (e.g. week -> long-term, day -> week).
+        if task
+            .parent_id
+            .as_deref()
+            .is_some_and(|pid| same_cycle_ids.contains(pid))
+        {
+            continue;
+        }
+        if emitted >= max_tasks {
+            out.push_str("    <truncated/>\n");
+            break;
+        }
+        let parent_attr = match &task.parent_id {
+            Some(pid) => format!(" parent_id=\"{}\"", escape_xml(pid)),
+            None => String::new(),
+        };
+        out.push_str(&format!(
+            "    <task id=\"{}\" completed=\"{}\"{}>{}</task>\n",
+            escape_xml(&task.id),
+            task.completed,
+            parent_attr,
+            escape_xml(&task.title),
+        ));
+        emitted += 1;
+    }
+    out.push_str("  </horizon>\n");
+    Ok(())
 }
 
 /// Injection priorities; lower drops first. Design D4's table, in code.
@@ -494,7 +626,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "id": "c1", "title": "T", "type": match type_ { CycleType::Month => "month", CycleType::Week => "week", CycleType::Day => "day", CycleType::Session => "session" },
             "parent_id": null, "position": 0, "archived": false, "started": false,
-            "finished": false, "started_at": null, "finished_at": null, "duration": 7257600000 as i64,
+            "finished": false, "started_at": null, "finished_at": null, "duration": 7257600000_i64,
             "focused_time": 0, "starts_on": "2026-09-14", "ends_on": "2026-12-07",
             "calendar_key": null, "repeat_id": null, "created_at": 0
         }))
@@ -550,8 +682,7 @@ mod tests {
         }))
         .unwrap();
         task.needs_refinement = Some(true);
-        let ctx = empty_ctx(cycle_of(CycleType::Month));
-        let mut ctx = CycleContext {
+        let ctx = CycleContext {
             tasks: vec![task],
             ..empty_ctx(cycle_of(CycleType::Month))
         };
@@ -607,5 +738,119 @@ mod tests {
         let bare = render(&ctx, Some(1));
         assert!(bare.contains("<cycle>"), "essential never drops");
         assert!(!bare.contains("<tasks>"));
+    }
+
+    #[test]
+    fn current_horizons_injects_active_horizons_and_missing_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_at(&dir.path().join("ctx.db")).unwrap();
+        let today = calendar::today_local();
+
+        let month = crate::service::cycles::create_planning_cycle(
+            &db,
+            &crate::service::cycles::CreateCycleArgs {
+                cycle_type: "month".into(),
+                duration_months: Some(3),
+                ..Default::default()
+            },
+            today,
+            1,
+        )
+        .unwrap()
+        .value;
+
+        let conn = db.pool().get().unwrap();
+        let lt_goal = crate::service::tasks::add_task(
+            &db,
+            &crate::service::tasks::AddTaskArgs {
+                cycle_id: month.id.clone(),
+                title: "Ship Goal v2 <beta>".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .value;
+
+        // Before week/day exist, missing flags are rendered alongside the active long-term cycle.
+        let (_, xml_missing) = load_turn_context(
+            &conn,
+            &TurnContext {
+                cycle_id: Some(month.id.clone()),
+                focused_task_id: None,
+                page: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(xml_missing.matches("</context>").count(), 1);
+        assert!(xml_missing.contains("<current_horizons today="));
+        assert!(xml_missing.contains("Ship Goal v2 &lt;beta&gt;"));
+        assert!(xml_missing.contains("<week_cycle status=\"not_created_yet\""));
+        assert!(xml_missing.contains("<day_cycle status=\"not_created_yet\""));
+
+        // Now create week + day cycles covering today and add linked + standalone tasks.
+        let week = crate::service::cycles::create_planning_cycle(
+            &db,
+            &crate::service::cycles::CreateCycleArgs {
+                cycle_type: "week".into(),
+                ..Default::default()
+            },
+            today,
+            1,
+        )
+        .unwrap()
+        .value;
+        let week_task = crate::service::tasks::add_task(
+            &db,
+            &crate::service::tasks::AddTaskArgs {
+                cycle_id: week.id.clone(),
+                title: "Polish AI Coach UX".into(),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap()
+        .value;
+        crate::service::tasks::set_task_parent_link(&db, &week_task.id, Some(&lt_goal.id)).unwrap();
+        let day = crate::service::cycles::create_planning_cycle(
+            &db,
+            &crate::service::cycles::CreateCycleArgs {
+                cycle_type: "day".into(),
+                ..Default::default()
+            },
+            today,
+            1,
+        )
+        .unwrap()
+        .value;
+        let day_task = crate::service::tasks::add_task(
+            &db,
+            &crate::service::tasks::AddTaskArgs {
+                cycle_id: day.id.clone(),
+                title: "Refine composer chip".into(),
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap()
+        .value;
+        crate::service::tasks::set_task_parent_link(&db, &day_task.id, Some(&week_task.id))
+            .unwrap();
+
+        let (_, xml_full) = load_turn_context(
+            &conn,
+            &TurnContext {
+                cycle_id: Some(month.id.clone()),
+                focused_task_id: None,
+                page: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(xml_full.matches("</context>").count(), 1);
+        assert!(xml_full.contains(&format!("type=\"week\" id=\"{}\"", week.id)));
+        assert!(xml_full.contains(&format!("type=\"day\" id=\"{}\"", day.id)));
+        assert!(xml_full.contains(&format!("parent_id=\"{}\">Polish AI Coach UX", lt_goal.id)));
+        assert!(xml_full.contains(&format!("parent_id=\"{}\">Refine composer chip", week_task.id)));
+        assert!(!xml_full.contains("status=\"not_created_yet\""));
     }
 }

@@ -296,6 +296,8 @@
   "task.detailCancel": "Cancel",
   "task.detailSave": "Save",
   "task.detailNote": "Note",
+  "task.openDetails": "Details & note for “{{title}}”",
+  "task.openDetailsTitle": "Details & note",
   "task.noteExpand": "Show more",
   "task.noteCollapse": "Show less",
   "task.detailNotePlaceholder": "Add a note about this item…",
@@ -384,5 +386,6 @@
   "trash.confirmDescription": "These items and all their linked content will be permanently deleted. This cannot be undone.",
   "trash.confirmDelete": "Delete permanently",
   "goalHint.label": "Linked long-term goal",
+  "goalHint.weeklyLabel": "Linked weekly goal",
   "goalHint.via": "Via weekly item"
 }

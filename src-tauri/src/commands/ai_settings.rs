@@ -100,36 +100,47 @@ pub fn get_ai_availability(state: State<'_, AiSettingsState>) -> bool {
 #[tauri::command]
 pub async fn save_provider(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider: ProviderConfig,
     api_key: Option<String>,
     header_values: Option<BTreeMap<String, String>>,
 ) -> AppResult<ProviderConfig> {
     let _guard = state.mutations.lock().await;
-    test_and_save_provider(&state, provider, api_key, header_values.unwrap_or_default()).await
+    let saved =
+        test_and_save_provider(&state, provider, api_key, header_values.unwrap_or_default()).await?;
+    let _ = runtime.sync_surface().await;
+    Ok(saved)
 }
 
 #[tauri::command]
 pub async fn delete_provider(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider_id: String,
 ) -> AppResult<()> {
     let _guard = state.mutations.lock().await;
-    delete_provider_entry(&state, &provider_id)
+    delete_provider_entry(&state, &provider_id)?;
+    let _ = runtime.sync_surface().await;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn set_active_provider(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider_id: String,
     model_id: String,
 ) -> AppResult<()> {
     let _guard = state.mutations.lock().await;
-    crate::providers::service::activate_model(&state, &provider_id, &model_id)
+    crate::providers::service::activate_model(&state, &provider_id, &model_id)?;
+    let _ = runtime.sync_surface().await;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn save_provider_api_key(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider_id: String,
     api_key: String,
 ) -> AppResult<()> {
@@ -146,16 +157,21 @@ pub async fn save_provider_api_key(
         .ok_or_else(|| AppError::not_found("provider", &provider_id))?;
     test_and_save_provider(&state, provider, Some(api_key), BTreeMap::new())
         .await
-        .map(|_| ())
+        .map(|_| ())?;
+    let _ = runtime.sync_surface().await;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn remove_provider_api_key(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider_id: String,
 ) -> AppResult<()> {
     let _guard = state.mutations.lock().await;
-    drop_api_key(&state, &provider_id)
+    drop_api_key(&state, &provider_id)?;
+    let _ = runtime.sync_surface().await;
+    Ok(())
 }
 
 /// Sends one minimal real request through the provider (design D7) and
@@ -164,10 +180,13 @@ pub async fn remove_provider_api_key(
 #[tauri::command]
 pub async fn test_provider_connection(
     state: State<'_, AiSettingsState>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     provider_id: String,
 ) -> AppResult<ConnectionTestResult> {
     let _guard = state.mutations.lock().await;
-    test_connection(&state, &provider_id).await
+    let res = test_connection(&state, &provider_id).await?;
+    let _ = runtime.sync_surface().await;
+    Ok(res)
 }
 
 // ---------------------------------------------------------------------------
@@ -443,11 +462,12 @@ async fn probe_configuration(
     headers: &BTreeMap<String, String>,
 ) -> ConnectionTestResult {
     let started = Instant::now();
+    let multiple = provider.models.len() > 1;
     for model in &provider.models {
-        let result = probe_provider(
-            &provider.base_url,
+        let mut result = probe_provider(
+            model.effective_base_url(provider),
             provider.connection.clone(),
-            sampling_api_format(provider.api_format),
+            sampling_api_format(model.effective_api_format(provider)),
             &model.model_id,
             api_key.clone(),
             headers
@@ -457,6 +477,14 @@ async fn probe_configuration(
         )
         .await;
         if !result.ok {
+            if multiple {
+                let prefix = format!("[{}] ", model.model_id);
+                result.error_message = Some(match result.error_message {
+                    Some(msg) if !msg.starts_with(&prefix) => format!("{prefix}{msg}"),
+                    Some(msg) => msg,
+                    None => format!("[{}] Connection test failed.", model.model_id),
+                });
+            }
             return result;
         }
     }
@@ -556,6 +584,7 @@ fn has_api_key(settings: &AiSettingsState, provider_id: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
@@ -581,6 +610,8 @@ mod tests {
             input_types: vec![InputType::Text],
             output_types: vec![OutputType::Text],
             supports_tools: true,
+            api_format: None,
+            base_url: None,
         }
     }
 

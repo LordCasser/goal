@@ -259,9 +259,7 @@ mod tests {
 
     #[test]
     fn missing_done_sentinel_tolerates_seen_finish_reason() {
-        let payload = concat!(
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
-        );
+        let payload = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n";
         let events = drive_decoder(prepare(&request()).unwrap().decoder, payload);
         assert_eq!(
             events,
@@ -276,9 +274,7 @@ mod tests {
 
     #[test]
     fn tool_fragments_without_index_are_a_protocol_error() {
-        let payload = concat!(
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n",
-        );
+        let payload = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n";
         let events = drive_decoder(prepare(&request()).unwrap().decoder, payload);
         assert!(events
             .iter()

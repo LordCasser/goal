@@ -116,6 +116,7 @@ fn truncate(text: &str) -> String {
 
 /// Prepares provider-supplied text for an error message: key redaction plus
 /// a length cap.
+#[cfg(test)]
 pub(crate) fn sanitize_message(text: &str, api_key: Option<&str>) -> String {
     let secrets = api_key
         .filter(|key| !key.is_empty())

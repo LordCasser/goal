@@ -29,6 +29,9 @@ fn account(provider_id: &str) -> String {
     format!("provider:{provider_id}")
 }
 
+#[cfg(test)]
+type TestHeaderStore = std::sync::Arc<std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>>;
+
 /// Stateless wrapper around the system keychain. All state lives in the
 /// keychain itself, keyed by [`SERVICE`] + [`account`].
 #[derive(Debug, Clone, Default)]
@@ -36,8 +39,7 @@ pub struct Credentials {
     // A per-instance test double avoids replacing keyring's global builder
     // or writing real credentials during parallel command tests.
     #[cfg(test)]
-    test_headers:
-        Option<std::sync::Arc<std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>>>,
+    test_headers: Option<TestHeaderStore>,
     #[cfg(test)]
     fail_header_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }

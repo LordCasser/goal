@@ -373,6 +373,15 @@ pub fn update_session_fields(
     Ok(())
 }
 
+pub fn update_session_task(conn: &Connection, id: &str, task_id: Option<&str>) -> AppResult<()> {
+    conn.execute(
+        "UPDATE cycles SET task_id = ?2 WHERE id = ?1",
+        params![id, task_id],
+    )
+    .map_err(from_rusqlite)?;
+    Ok(())
+}
+
 pub fn set_repeat_id(conn: &Connection, cycle_id: &str, repeat_id: Option<&str>) -> AppResult<()> {
     conn.execute(
         "UPDATE cycles SET repeat_id = ?2 WHERE id = ?1",

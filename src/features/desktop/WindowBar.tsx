@@ -3,7 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { platform, primaryShortcut } from "../../lib/platform";
 import { useTranslation } from "../../lib/i18n";
 import { qk } from "../../lib/events";
-import { getEditorWorkspace, getSettings, LATER_CYCLE_ID } from "../../lib/ipc";
+import { cancelAgentTurn, getEditorWorkspace, getSettings, LATER_CYCLE_ID } from "../../lib/ipc";
+import { useAgentStream } from "../../lib/agentStream";
+import { AgentStatus } from "../../components/arc";
 import { ProposalsBar } from "../proposals/ProposalsBar";
 import { useDesktopWindow } from "./useDesktopWindow";
 
@@ -58,6 +60,14 @@ export function WindowBar({
   const maximizeRef = useRef<HTMLButtonElement>(null);
   const dragRef = useRef<HTMLDivElement>(null);
   const shell = useDesktopWindow(headerRef, maximizeRef, dragRef);
+  const stream = useAgentStream();
+  const showLiveStatus = !agentActive && (stream.isStreaming || stream.pendingInteraction !== null || stream.compacting);
+  const liveStatusKind = stream.pendingInteraction !== null ? "needs-input" : "working";
+  const liveStatusLabel = stream.pendingInteraction !== null
+    ? t("desktop.coachNeedsInput")
+    : stream.compacting
+      ? t("desktop.coachCompacting")
+      : t("desktop.coachWorking");
   const windowsControls = platform === "windows" && shell.mode !== "native";
   const buttonBase =
     "flex h-8 items-center gap-1.5 rounded-md px-2.5 text-menu font-medium text-secondary transition-colors duration-150 disabled:opacity-40";
@@ -113,6 +123,17 @@ export function WindowBar({
           className={`${buttonBase} ${agentActive ? active : hover}`} onClick={onToggleAgent}>
           <CoachIcon /><span className="window-tool-label">{t("desktop.coach")}</span>
         </button>
+        {showLiveStatus && (
+          <AgentStatus
+            status={liveStatusKind}
+            label={liveStatusLabel}
+            startedAt={stream.startedAt}
+            stopLabel={t("desktop.coachStop")}
+            openTitle={t("desktop.coachOpenLive")}
+            onOpen={onToggleAgent}
+            onStop={liveStatusKind === "working" ? () => { void cancelAgentTurn().catch(() => undefined); } : undefined}
+          />
+        )}
         {!agentActive && <ProposalsBar onOpen={onReviewChanges} />}
         <button type="button" aria-expanded={issuesActive} disabled={!hasCycle}
           aria-label={t("desktop.issues")}

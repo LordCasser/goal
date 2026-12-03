@@ -438,4 +438,22 @@ describe("LaterPanel", () => {
       expect(invokeMock).toHaveBeenCalledWith(commands.deleteTask, { taskId: "t1", confirmationToken: "impact-1" }),
     );
   });
+
+  it("ignores Enter on blank Later rows and displays inline notes with a detail button", async () => {
+    mockBackend({
+      tasks: [
+        taskFixture("t1", "Research audio stack", { note: "Compare WebAudio and native decoders" }),
+        taskFixture("t2", ""),
+      ],
+    });
+    renderPanel();
+    expect(await screen.findByText("Compare WebAudio and native decoders")).toBeTruthy();
+
+    const emptyInput = screen.getAllByLabelText("Task title")[1] as HTMLInputElement;
+    fireEvent.keyDown(emptyInput, { key: "Enter" });
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === commands.addTask)).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Details & note for “Research audio stack”" }));
+    expect(await screen.findByRole("dialog", { name: "Research audio stack" })).toBeTruthy();
+  });
 });

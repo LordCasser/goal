@@ -181,24 +181,27 @@ pub(crate) fn validate_root_color_key(
             format!("unknown color key: {color}"),
         ));
     }
-    if cycle_type != CycleType::Month {
+    if !matches!(cycle_type, CycleType::Month | CycleType::Week) {
         return Err(AppError::conflict(
             "root_color_key_requires_long_term_cycle",
-            "Colors can only be used on goals inside a Long-term cycle.",
+            "Colors can only be used on long-term or independent weekly goals.",
         ));
     }
     Ok(())
 }
 
-/// Allocate a color only for a new root goal in a real long-term cycle.
-/// Substeps, week/day rows, and the Later holding container stay uncolored.
+/// Allocate a color for a new root goal in a real long-term or weekly cycle.
+/// Substeps, linked weekly rows, day rows, and the Later holding container stay uncolored.
 pub(crate) fn default_root_color(
     conn: &Connection,
     cycle_id: &str,
     cycle_type: CycleType,
     parent_id: Option<&str>,
 ) -> AppResult<Option<String>> {
-    if cycle_type != CycleType::Month || cycle_id == LATER_CYCLE_ID || parent_id.is_some() {
+    if !matches!(cycle_type, CycleType::Month | CycleType::Week)
+        || cycle_id == LATER_CYCLE_ID
+        || parent_id.is_some()
+    {
         return Ok(None);
     }
     Ok(Some(repo::least_used_root_color(conn, cycle_id)?))
@@ -254,6 +257,14 @@ pub fn add_task(db: &Db, args: &AddTaskArgs, now: i64) -> AppResult<Mutation<Tas
         ));
     }
     crate::service::cycles::ensure_cycle_mutable(&cycle)?;
+    if args.root_color_key.is_some()
+        && (args.cycle_id == LATER_CYCLE_ID || args.parent_id.is_some())
+    {
+        return Err(AppError::validation(
+            "invalid_root_color",
+            "Only top-level long-term or independent weekly goals carry a color.",
+        ));
+    }
     validate_root_color_key(cycle.cycle_type, args.root_color_key.as_deref())?;
     if let Some(parent) = &args.parent_id {
         let parent_task = repo::require(&tx, parent)?;
@@ -507,12 +518,14 @@ fn move_task_in_tx(
         ));
     }
     crate::service::cycles::ensure_cycle_mutable(&target)?;
-    // Colored goals must stay inside long-term cycles; the trigger enforces
-    // this too, but the service reports the stable code deterministically.
-    if existing.root_color_key.is_some() && target.cycle_type != CycleType::Month {
+    // Colored goals must stay inside long-term or weekly cycles; the trigger
+    // enforces this too, but the service reports the stable code deterministically.
+    if existing.root_color_key.is_some()
+        && !matches!(target.cycle_type, CycleType::Month | CycleType::Week)
+    {
         return Err(AppError::conflict(
             "root_color_key_requires_long_term_cycle",
-            "Colors can only be used on goals inside a Long-term cycle.",
+            "Colors can only be used on long-term or independent weekly goals.",
         ));
     }
 
@@ -552,6 +565,18 @@ fn move_task_in_tx(
     let mut update = repo::TaskUpdate::empty();
     update.cycle_id = Some(target_cycle_id.to_string());
     update.position = Some(new_position);
+    if existing.cycle_id == LATER_CYCLE_ID
+        && target_cycle_id != LATER_CYCLE_ID
+        && existing.root_color_key.is_none()
+        && parent_for_position.is_none()
+        && !existing.title.trim().is_empty()
+    {
+        if let Some(color) =
+            default_root_color(conn, target_cycle_id, target.cycle_type, None)?
+        {
+            update.root_color_key = Some(Some(color));
+        }
+    }
     update.parent_id = Some(parent_for_position);
     repo::update(conn, task_id, &update)?;
 
@@ -630,16 +655,15 @@ fn move_empty_input_rows_to_bottom(conn: &Connection, cycle_id: &str) -> AppResu
         return Ok(());
     }
 
-    let mut next_position = content_roots
+    let base_position = content_roots
         .iter()
         .map(|task| task.position)
         .max()
         .unwrap_or(-1)
         + 1;
-    for empty_row in empty_rows {
+    for (offset, empty_row) in empty_rows.into_iter().enumerate() {
         let mut update = repo::TaskUpdate::empty();
-        update.position = Some(next_position);
-        next_position += 1;
+        update.position = Some(base_position + offset as i64);
         repo::update(conn, &empty_row.id, &update)?;
     }
     Ok(())
@@ -803,7 +827,9 @@ pub fn set_task_parent_link(
         let parent_task = repo::require(&tx, parent_id)?;
         ensure_task_editable(&tx, parent_id, false)?;
         let parent_cycle = cycles_repo::require(&tx, &parent_task.cycle_id)?;
-        if parent_cycle.id == cycle.id && task.root_color_key.is_some() {
+        // Linking to ANY parent (same-cycle substep or cross-level goal) clears
+        // the child's own color so it cleanly inherits its parent's color.
+        if task.root_color_key.is_some() {
             update.root_color_key = Some(None);
         }
 
@@ -823,6 +849,17 @@ pub fn set_task_parent_link(
                 ));
             }
         }
+    } else if matches!(cycle.cycle_type, CycleType::Month | CycleType::Week)
+        && cycle.id != crate::domain::cycle::LATER_CYCLE_ID
+        && task.root_color_key.is_none()
+        && !task.title.trim().is_empty()
+    {
+        // Unlinking a weekly or nested long-term task makes it a top-level root
+        // goal; give it an automatic palette color so it and any linked children
+        // share a distinct identity.
+        if let Some(color) = default_root_color(&tx, &cycle.id, cycle.cycle_type, None)? {
+            update.root_color_key = Some(Some(color));
+        }
     }
 
     update.parent_id = Some(parent_id.map(|p| p.to_string()));
@@ -833,7 +870,8 @@ pub fn set_task_parent_link(
     Ok(Mutation::new(task).touching_tasks(cycle_id))
 }
 
-/// Palette coloring for long-term goals. Clearing (`None`) is always allowed.
+/// Palette coloring for top-level long-term or independent weekly goals.
+/// Clearing (`None`) is always allowed.
 pub fn set_task_root_color(
     db: &Db,
     task_id: &str,
@@ -847,6 +885,12 @@ pub fn set_task_root_color(
     ensure_task_editable(&tx, task_id, false)?;
     let cycle = crate::service::cycles::ensure_content_mutable(&tx, &task.cycle_id)?;
     validate_root_color_key(cycle.cycle_type, color_key)?;
+    if color_key.is_some() && task.parent_id.is_some() {
+        return Err(AppError::validation(
+            "invalid_root_color",
+            "Only top-level long-term or independent weekly goals can have a color.",
+        ));
+    }
     let mut update = repo::TaskUpdate::empty();
     update.root_color_key = Some(color_key.map(|c| c.to_string()));
     repo::update(&tx, task_id, &update)?;

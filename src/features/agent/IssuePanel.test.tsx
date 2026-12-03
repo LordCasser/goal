@@ -60,10 +60,12 @@ describe("plan diagnostics", () => {
     invokeMock.mockImplementation((cmd: string, args: { refresh?: boolean }) => cmd === commands.getPlanningIssueReport
       ? args.refresh ? Promise.reject(new Error("Network unavailable")) : Promise.resolve(data)
       : Promise.resolve(true));
-    mount(); await screen.findAllByText(finding.title);
+    mount();
+    expect(await screen.findByText(finding.title)).toBeTruthy();
+    expect(screen.getAllByText(finding.title)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "AI 检查" }));
     expect(await screen.findByText("AI 检查未完成")).toBeTruthy();
-    expect(screen.getByText(/Network unavailable/)).toBeTruthy(); expect(screen.getAllByText(finding.title)[0]).toBeTruthy();
+    expect(screen.getByText(/Network unavailable/)).toBeTruthy(); expect(screen.getByText(finding.title)).toBeTruthy();
     expect(screen.queryByText("本次检查未发现需要处理的问题。")).toBeNull();
   });
   it("makes stale findings and pending 助理 previews explicit", async () => {
@@ -75,18 +77,31 @@ describe("plan diagnostics", () => {
     mockBackend(report({ issues: [finding] })); mount();
     await screen.findAllByText(finding.title);
     invokeMock.mockClear();
-    applyLocale("en");
+    await act(async () => {
+      applyLocale("en");
+      await Promise.resolve();
+    });
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(commands.getPlanningIssueReport, { cycleId: "c1", refresh: false }));
     expect(invokeMock.mock.calls.some(([command, args]) => command === commands.getPlanningIssueReport && args?.refresh === true)).toBe(false);
   });
-  it("locates the exact task and carries the diagnostic into a 助理 draft without sending", async () => {
+  it("locates the exact task and carries the diagnostic into a Coach reference chip without sending", async () => {
     const locate = vi.fn(), discuss = vi.fn();
     mockBackend(report({ issues: [finding] })); mount({ onLocateTask: locate, onDiscuss: discuss });
     fireEvent.click(await screen.findByRole("button", { name: /定位任务/ }));
     expect(locate).toHaveBeenCalledWith("c1", "t1");
     fireEvent.click(screen.getByRole("button", { name: "与助理讨论" }));
-    expect(discuss).toHaveBeenCalledWith("c1", expect.stringContaining("Prototype"), "t1");
-    expect(discuss.mock.calls[0]![1]).toContain(finding.detail);
+    expect(discuss).toHaveBeenCalledWith(
+      "c1",
+      expect.objectContaining({
+        kind: "issue",
+        title: "Prototype",
+        badge: finding.title,
+        detail: finding.detail,
+        cycle_id: "c1",
+        task_id: "t1",
+        issue_type: finding.issue_type,
+      }),
+    );
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === commands.sendAgentMessage)).toBe(false);
   });
   it.each([

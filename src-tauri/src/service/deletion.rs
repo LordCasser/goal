@@ -230,8 +230,7 @@ fn task_ids_for_cycles(conn: &Connection, cycle_ids: &[String]) -> AppResult<Vec
     if cycle_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = std::iter::repeat("?")
-        .take(cycle_ids.len())
+    let placeholders = std::iter::repeat_n("?", cycle_ids.len())
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(

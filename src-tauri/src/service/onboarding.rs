@@ -1282,7 +1282,7 @@ mod tests {
         // Leftovers: an untitled, never-started month cycle with only an
         // empty placeholder task; and a repeat-generated session (repeat_id
         // set) that must survive.
-        let leftover = crate::repository::cycles::insert(
+        crate::repository::cycles::insert(
             &test.conn_for_test(),
             &crate::repository::cycles::NewCycle {
                 id: "leftover-month".into(),
@@ -1300,7 +1300,6 @@ mod tests {
             },
         )
         .unwrap();
-        let _ = leftover;
         crate::repository::tasks::insert(
             &test.conn_for_test(),
             &crate::repository::tasks::NewTask {

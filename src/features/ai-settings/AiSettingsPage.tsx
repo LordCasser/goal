@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState, type JSX } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Button, Input, Checkbox, EmptyState, ProgressDot, Select, SelectGroup, SelectItem, SelectLabel, cn } from "../../ui";
+import { qk } from "../../lib/events";
 import { getAiSettings, getAppFlag, setAppFlag, setActiveProvider } from "../../lib/ipc";
 import { errorMessage, useTranslation } from "../../lib/i18n";
 import type { AiSettingsSummary } from "../../lib/ipc";
@@ -41,12 +42,13 @@ export function AiSettingsPage(): JSX.Element {
     queryFn: getAiSettings,
   });
 
-  // 写操作成功后的失效通知；key 只在本页出现（见文件头注释）。
+  // 写操作成功后的失效通知；同时刷新助理会话状态与上下文预算。
   const invalidate = useCallback(
     async () => { await Promise.all([
       queryClient.invalidateQueries({ queryKey: AI_SETTINGS_KEY }),
       queryClient.invalidateQueries({ queryKey: AI_AVAILABILITY_KEY }),
       queryClient.invalidateQueries({ queryKey: ["issue-report"] }),
+      queryClient.invalidateQueries({ queryKey: qk.agentConversation() }),
     ]); },
     [queryClient],
   );

@@ -228,13 +228,11 @@ fn send_due_notification(
 #[cfg(test)]
 mod tests {
     use crate::domain::cycle::{Cycle, CycleType};
-    use crate::domain::task::Task;
     use crate::error::AppError;
     use crate::repository::{cycles as cycles_repo, settings as settings_repo};
     use crate::service::cycles::{self, AddSessionArgs, CreateCycleArgs};
     use crate::service::now_ms;
     use crate::service::onboarding::{self, ExitPollAnswers};
-    use crate::service::tasks::{self, AddTaskArgs};
 
     struct TestDb {
         db: crate::db::Db,
@@ -266,20 +264,6 @@ mod tests {
                 ..Default::default()
             },
             today(),
-            NOW,
-        )
-        .unwrap()
-        .value
-    }
-
-    fn add_task(db: &crate::db::Db, cycle_id: &str, title: &str) -> Task {
-        tasks::add_task(
-            db,
-            &AddTaskArgs {
-                cycle_id: cycle_id.into(),
-                title: title.into(),
-                ..Default::default()
-            },
             NOW,
         )
         .unwrap()

@@ -184,7 +184,7 @@ pub fn compute_facts(conn: &Connection, cycle_id: &str) -> AppResult<CycleReview
         let is_root = row
             .parent_id
             .as_deref()
-            .map_or(true, |parent| !row_ids.contains(parent));
+            .is_none_or(|parent| !row_ids.contains(parent));
         if is_root || !linked.is_empty() {
             collect_units(conn, row, &mut units)?;
         }
@@ -1317,7 +1317,6 @@ mod tests {
                 .len();
         drop(conn);
         apply_review_disposition(&db, &day1, &item, DISPOSITION_CARRY, 300).unwrap();
-        let conn = db.pool().get().unwrap();
         let copies_after =
             crate::repository::tasks::list_visible_by_cycle(&db.pool().get().unwrap(), &day2)
                 .unwrap()

@@ -47,8 +47,10 @@ fn task_preview_counts_cross_cycle_descendants_and_rejects_stale_tokens() {
     let preview = tasks::get_task_deletion_preview(&db.db, &root.id).unwrap();
     assert_eq!(preview.descendant_tasks, 1);
 
-    let mut patch = tasks::TaskPatch::default();
-    patch.title = Some("Changed after preview".into());
+    let patch = tasks::TaskPatch {
+        title: Some("Changed after preview".into()),
+        ..Default::default()
+    };
     tasks::patch_task(&db.db, &child.id, &patch).unwrap();
     let stale = tasks::delete_task_confirmed(&db.db, &root.id, Some(&preview.confirmation_token))
         .unwrap_err();

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { applyLocale } from "../../lib/i18n";
 import { qk } from "../../lib/events";
@@ -151,7 +151,10 @@ describe("AddFocusBlockForm task association", () => {
       expect(screen.getByRole("button", { name: "Cancel" }).getAttribute("disabled")).not.toBeNull();
       expect(screen.getByRole("button", { name: "25m" }).getAttribute("disabled")).not.toBeNull();
     });
-    resolve?.();
+    await act(async () => {
+      resolve?.();
+      await Promise.resolve();
+    });
   });
 });
 

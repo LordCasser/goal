@@ -296,6 +296,8 @@
   "task.detailCancel": "取消",
   "task.detailSave": "保存",
   "task.detailNote": "备注",
+  "task.openDetails": "查看“{{title}}”的详情与备注",
+  "task.openDetailsTitle": "详情与备注",
   "task.noteExpand": "展开",
   "task.noteCollapse": "收起",
   "task.detailNotePlaceholder": "记录这次处理的内容……",
@@ -384,5 +386,6 @@
   "trash.confirmDescription": "所选项目及其关联内容将被永久删除，无法恢复。",
   "trash.confirmDelete": "彻底删除",
   "goalHint.label": "关联的长期目标",
+  "goalHint.weeklyLabel": "关联的周目标",
   "goalHint.via": "经由周事项"
 }

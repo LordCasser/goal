@@ -27,14 +27,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - name: Check versions and macOS signing material
+      - name: Check versions, SDK access, and macOS signing material
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SOLARIS_AGENT_DEPLOY_KEY: ${{ secrets.SOLARIS_AGENT_DEPLOY_KEY }}
         run: |
           VERSION="$(node scripts/release-artifacts.mjs verify-version --tag "$RELEASE_TAG")"
           test -f "docs/releases/v$VERSION.md" || { echo "Release notes are missing" >&2; exit 1; }
+          test -n "$SOLARIS_AGENT_DEPLOY_KEY" || { echo "SOLARIS_AGENT_DEPLOY_KEY is required to fetch solaris-agent" >&2; exit 1; }
           test -n "$APPLE_CERTIFICATE" || { echo "APPLE_CERTIFICATE is required for self-signed macOS release" >&2; exit 1; }
           test -n "$APPLE_CERTIFICATE_PASSWORD" || { echo "APPLE_CERTIFICATE_PASSWORD is required for self-signed macOS release" >&2; exit 1; }
 
@@ -91,6 +93,21 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Check out solaris-agent SDK
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: LordCasser/solaris-agent
+          ref: v0.15.0
+          path: .ci-solaris-agent
+          ssh-key: ${{ secrets.SOLARIS_AGENT_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Stage solaris-agent path dependency
+        shell: bash
+        run: |
+          rm -rf ../solaris-agent
+          mkdir -p ../solaris-agent
+          cp -R .ci-solaris-agent/rust ../solaris-agent/rust
+          rm -rf .ci-solaris-agent
 
       - name: Install Linux Tauri dependencies
         if: matrix.os == 'linux'
@@ -114,7 +131,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2

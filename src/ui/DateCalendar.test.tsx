@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { applyLocale } from "../lib/i18n";
 import { DateCalendar } from "./DateCalendar";
 
-afterEach(() => applyLocale("en"));
+afterEach(async () => {
+  await act(async () => {
+    applyLocale("en");
+    await Promise.resolve();
+  });
+});
 
 describe("DateCalendar", () => {
   it("navigates months and selects a local date", () => {
@@ -30,8 +35,11 @@ describe("DateCalendar", () => {
     expect(onChange).toHaveBeenCalledWith("2026-09-26");
   });
 
-  it("uses localized month and weekday labels", () => {
-    applyLocale("zh-CN");
+  it("uses localized month and weekday labels", async () => {
+    await act(async () => {
+      applyLocale("zh-CN");
+      await Promise.resolve();
+    });
     render(<DateCalendar value="2026-09-23" onChange={() => {}} />);
     expect(screen.getByRole("button", { name: "选择月份" }).textContent).toContain("2026");
     expect(screen.getByRole("button", { name: "上个月" })).toBeTruthy();

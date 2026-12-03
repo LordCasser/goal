@@ -527,10 +527,8 @@ fn swap_days(
         mutation.cycles.push(id);
     }
     // Both (possibly new) parents so both planner columns refresh.
-    for parent in [source_parent, target_parent] {
-        if let Some(parent) = parent {
-            mutation.cycles.push(parent);
-        }
+    for parent in [source_parent, target_parent].into_iter().flatten() {
+        mutation.cycles.push(parent);
     }
     Ok(mutation)
 }
@@ -1651,7 +1649,7 @@ mod tests {
         let second = add_block(&f.db, &day.id, "second", 30);
         set_session_schedule(&f.db, &first.id, Some(NOW), None).unwrap();
         set_session_schedule(&f.db, &second.id, Some(NOW + 3_600_000), None).unwrap();
-        assert_eq!(conflict_code(clear_day_schedules(&f.db, &day.id, &[first.id.clone()])), "day_content_changed");
+        assert_eq!(conflict_code(clear_day_schedules(&f.db, &day.id, std::slice::from_ref(&first.id))), "day_content_changed");
         assert!(is_scheduled(&f.db, &first.id));
         assert!(is_scheduled(&f.db, &second.id));
         cycles_service::start_cycle(&f.db, &second.id, NOW).unwrap();
@@ -1659,7 +1657,7 @@ mod tests {
         assert_eq!(conflict_code(clear_day_schedules(&f.db, &day.id, &both)), "cycle_started");
         assert!(is_scheduled(&f.db, &first.id));
         cycles_service::delete_cycle(&f.db, &second.id).unwrap();
-        let cleared = clear_day_schedules(&f.db, &day.id, &[first.id.clone()]).unwrap();
+        let cleared = clear_day_schedules(&f.db, &day.id, std::slice::from_ref(&first.id)).unwrap();
         assert_eq!(cleared.value, 1);
         assert!(!is_scheduled(&f.db, &first.id));
         assert_eq!(repo::require(&f.db.pool().get().unwrap(), &first.id).unwrap().duration, Some(25 * 60_000));
@@ -1672,7 +1670,7 @@ mod tests {
         let task = add_day_task(&f.db, &day.id, "keep this task");
         let first = add_block(&f.db, &day.id, "first", 25);
         let second = add_block(&f.db, &day.id, "second", 30);
-        assert_eq!(conflict_code(cycles_service::delete_day_focus_blocks(&f.db, &day.id, &[first.id.clone()])), "day_content_changed");
+        assert_eq!(conflict_code(cycles_service::delete_day_focus_blocks(&f.db, &day.id, std::slice::from_ref(&first.id))), "day_content_changed");
         assert_eq!(session_count(&f.db), 2);
         let removed = cycles_service::delete_day_focus_blocks(&f.db, &day.id, &[first.id, second.id]).unwrap();
         assert_eq!(removed.value, 2);

@@ -102,12 +102,12 @@ function initialHeaders(provider: ProviderSummary | null): HeaderDraft[] {
   }));
 }
 
-/** 镜像 providers::config::is_http_base_url：http(s) scheme + 非空主机，本地 http 合法。 */
+/** 镜像 providers::config::is_http_base_url：http(s) scheme + 非空主机，拒绝查询串/锚点/反斜杠/控制字符。 */
 function isHttpBaseUrl(url: string): boolean {
-  if (/\s/.test(url)) return false;
+  if (/[\s?#\\\u0000-\u001f\u007f]/.test(url)) return false;
   const separator = url.indexOf("://");
   if (separator < 0) return false;
-  const scheme = url.slice(0, separator);
+  const scheme = url.slice(0, separator).toLowerCase();
   const rest = url.slice(separator + 3);
   return (scheme === "http" || scheme === "https") && rest !== "";
 }
@@ -208,7 +208,7 @@ export function ProviderForm({
   const [visibleHeaders, setVisibleHeaders] = useState<Set<string>>(() => new Set());
   const [touchedHeaders, setTouchedHeaders] = useState<Set<string>>(() => new Set());
   const [headerSubmitError, setHeaderSubmitError] = useState<HeaderIssue | null>(null);
-  const [modelDialogOpen, setModelDialogOpen] = useState(false);
+  const [modelDialog, setModelDialog] = useState<{ mode: "add" } | { mode: "edit"; index: number } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
 
@@ -721,7 +721,7 @@ export function ProviderForm({
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-block-title font-semibold text-primary">{translate("settings.models")}</span>
-            <Button size="compact" onClick={() => setModelDialogOpen(true)}>
+            <Button size="compact" onClick={() => setModelDialog({ mode: "add" })}>
               {translate("settings.addModel")}
             </Button>
           </div>
@@ -744,31 +744,60 @@ export function ProviderForm({
                     <span className="text-caption text-secondary">
                       {translate("settings.modelDetails", { context: formatNumber(model.context_window), output: formatNumber(model.max_output_tokens) })}
                       {model.supports_tools ? ` · ${translate("settings.toolsSupported")}` : ` · ${translate("settings.toolsUnsupported")}`}
+                      {model.api_format && model.api_format !== apiFormat
+                        ? ` · ${API_FORMATS.find((f) => f.value === model.api_format)?.label ?? model.api_format}`
+                        : ""}
+                      {model.base_url ? ` · ${model.base_url}` : ""}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={translate("settings.removeModel", { model: model.model_id })}
-                    onClick={() =>
-                      setModels((previous) => previous.filter((_, i) => i !== index))
-                    }
-                    className={cn(
-                      "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
-                      "text-secondary transition-colors duration-100 hover:bg-hover hover:text-primary",
-                    )}
-                  >
-                    <svg
-                      viewBox="0 0 16 16"
-                      className="h-3.5 w-3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      aria-hidden="true"
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={translate("settings.editModelAria", { model: model.model_id })}
+                      title={translate("settings.editModel")}
+                      onClick={() => setModelDialog({ mode: "edit", index })}
+                      className={cn(
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
+                        "text-secondary transition-colors duration-100 hover:bg-hover hover:text-primary",
+                      )}
                     >
-                      <path d="M4 4l8 8M12 4l-8 8" />
-                    </svg>
-                  </button>
+                      <svg
+                        viewBox="0 0 16 16"
+                        className="h-3.5 w-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.2 13l-2.7.6.6-2.7 8.2-8.2Z" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={translate("settings.removeModel", { model: model.model_id })}
+                      onClick={() =>
+                        setModels((previous) => previous.filter((_, i) => i !== index))
+                      }
+                      className={cn(
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
+                        "text-secondary transition-colors duration-100 hover:bg-hover hover:text-primary",
+                      )}
+                    >
+                      <svg
+                        viewBox="0 0 16 16"
+                        className="h-3.5 w-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -796,11 +825,19 @@ export function ProviderForm({
       </div>
 
       <AddModelDialog
-        open={modelDialogOpen}
-        onClose={() => setModelDialogOpen(false)}
+        open={modelDialog !== null}
+        initialModel={modelDialog?.mode === "edit" ? (models[modelDialog.index] ?? null) : null}
+        existingModelIds={models
+          .filter((_, i) => modelDialog?.mode !== "edit" || i !== modelDialog.index)
+          .map((item) => item.model_id)}
+        onClose={() => setModelDialog(null)}
         onSave={(model) => {
-          setModels((previous) => [...previous, model]);
-          setModelDialogOpen(false);
+          setModels((previous) =>
+            modelDialog?.mode === "edit"
+              ? previous.map((item, i) => (i === modelDialog.index ? model : item))
+              : [...previous, model],
+          );
+          setModelDialog(null);
         }}
       />
 

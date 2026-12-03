@@ -35,6 +35,7 @@ pub fn run() {
             let initial_level = persisted_log_level(&state);
             // The reminder scheduler owns one thread and its own Db handle;
             // started before manage so commands can reach it.
+            let runtime_db = state.clone();
             let scheduler = commands::reminders::start_scheduler(handle.clone(), state.clone())?;
             app.manage(scheduler);
             app.manage(state);
@@ -44,14 +45,32 @@ pub fn run() {
             // system keychain. Loaded before `manage` so commands never see a
             // half-initialized store.
             let ai_settings = providers::service::AiSettingsState::load(&data_dir)?;
+            let shared_store = ai_settings.store.clone();
+            let shared_creds = ai_settings.credentials.clone();
             app.manage(ai_settings);
             // A broken personal skill must not stop the planner from opening.
+            let skills_root = ai::skills::directory().ok();
             if let Err(error) = ai::skills::directory().and_then(|root| {
                 ai::persona::install_missing(root.parent().expect("skills directory has parent"))?;
                 ai::skills::install_missing(&root)
             }) {
                 eprintln!("AI skills could not be initialized: {error}");
             }
+            // Solaris Agent runtime (managed Tauri state): enter Tauri's Tokio runtime so
+            // SkillLoader's debounced watcher starts cleanly during setup.
+            let runtime = {
+                let _tokio_guard = tauri::async_runtime::handle().inner().enter();
+                ai::runtime::GoalAgentRuntime::new(
+                    runtime_db,
+                    shared_store,
+                    shared_creds,
+                    data_dir.join("agent-sessions"),
+                    skills_root,
+                    std::sync::Arc::new(ai::runtime::TauriEventSink(handle.clone())),
+                    None,
+                )?
+            };
+            app.manage(runtime);
             // Planning-issue review cache: keyed by (cycle, content hash), so
             // repeated editor-triggered reviews stay cheap (design D5).
             app.manage(ai::review::IssueCache::default());
@@ -139,6 +158,10 @@ pub fn run() {
             commands::agent::start_agent_conversation,
             commands::agent::send_agent_message,
             commands::agent::get_agent_conversation,
+            commands::agent::cancel_agent_turn,
+            commands::agent::new_agent_session,
+            commands::agent::rewind_agent_turn,
+            commands::agent::resolve_agent_interaction,
             commands::agent::start_planning,
             commands::agent::analyze_planning_period,
             commands::agent::start_goal_setting,

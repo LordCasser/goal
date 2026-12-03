@@ -5,7 +5,7 @@
  * 导出，不接入退出流程）。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { applyLocale } from "../../lib/i18n";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
@@ -85,8 +85,10 @@ describe("ExitPollDialog", () => {
     fireEvent.change(screen.getByPlaceholderText("A sentence is plenty."), {
       target: { value: "survives a failed write" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit and quit" }));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit and quit" }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
     expect(onClose).not.toHaveBeenCalled();
     expect(
       (screen.getByPlaceholderText("A sentence is plenty.") as HTMLTextAreaElement).value,

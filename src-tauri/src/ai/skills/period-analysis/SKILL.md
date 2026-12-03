@@ -1,3 +1,8 @@
+---
+name: period-analysis
+description: Perform read-only retrospective analysis across an exact inclusive calendar date interval (quarter, half-year, year, or custom range) without mutating plans.
+---
+
 # period-analysis
 
 Analyze the requested inclusive date interval and the user's requested dimensions. Start by naming the exact dates and observed data coverage. Distinguish recorded facts, interpretations, and questions. Quarter, half-year and year use calendar dates, not the app's 28-day long-term unit.

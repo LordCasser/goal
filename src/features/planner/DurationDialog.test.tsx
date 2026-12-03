@@ -30,9 +30,12 @@ describe("DurationDialog", () => {
     createPlanningCycleMock.mockReset();
     createPlanningCycleMock.mockResolvedValue({ id: "m1" });
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    applyLocale("en");
+    await act(async () => {
+      applyLocale("en");
+      await Promise.resolve();
+    });
   });
 
   it("defaults to 3 months and shows the derived timeline", () => {
@@ -79,12 +82,15 @@ describe("DurationDialog", () => {
     expect(document.activeElement).toBe(repeat);
   });
 
-  it("localizes every duration preview and follows locale changes while open", () => {
+  it("localizes every duration preview and follows locale changes while open", async () => {
     render(<DurationDialog open onClose={() => {}} />);
     expect(screen.getByRole("radio", { name: /1 month/ }).textContent).toContain("4 weeks · ends Oct 13");
     expect(screen.getByRole("radio", { name: /6 months/ }).textContent).toContain("24 weeks · ends Mar 2");
 
-    act(() => applyLocale("zh-CN"));
+    await act(async () => {
+      applyLocale("zh-CN");
+      await Promise.resolve();
+    });
 
     expect(screen.getByRole("radio", { name: /1 个月/ }).textContent).toContain("4 周 · 结束于 10月13日");
     expect(screen.getByRole("radio", { name: /6 个月/ }).textContent).toContain("24 周 · 结束于 3月2日");

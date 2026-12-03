@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { applyLocale } from "../../lib/i18n";
 import { qk } from "../../lib/events";
@@ -18,6 +18,7 @@ type ShellState = {
 const ipcMocks = vi.hoisted(() => ({
   getEditorWorkspace: vi.fn(),
   getSettings: vi.fn(),
+  cancelAgentTurn: vi.fn().mockResolvedValue(undefined),
 }));
 
 function taskNode(
@@ -81,12 +82,14 @@ async function loadWindowBar(target: Target, shell: ShellState) {
     ...(await importOriginal<typeof import("../../lib/ipc")>()),
     getEditorWorkspace: ipcMocks.getEditorWorkspace,
     getSettings: ipcMocks.getSettings,
+    cancelAgentTurn: ipcMocks.cancelAgentTurn,
   }));
-  const [{ WindowBar }, query] = await Promise.all([
+  const [{ WindowBar }, query, agentStream] = await Promise.all([
     import("./WindowBar"),
     import("@tanstack/react-query"),
+    import("../../lib/agentStream"),
   ]);
-  return { WindowBar, ...query };
+  return { WindowBar, agentStream, ...query };
 }
 
 function renderWindowBar(
@@ -263,5 +266,24 @@ describe("WindowBar platform shell", () => {
     expect(screen.queryByTestId("later-count-badge")).toBeNull();
     fireEvent.click(laterButton);
     expect(view.onToggleLater).toHaveBeenCalledOnce();
+  });
+
+  it("shows the live AgentStatus pill when Coach is closed and running, and stops on click", async () => {
+    const query = await loadWindowBar("web", shellState());
+    const { WindowBar, agentStream } = query;
+    const view = props();
+    renderWindowBar(<WindowBar {...view} agentActive={false} />, query);
+
+    act(() => {
+      agentStream.applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t1" });
+    });
+    expect(await screen.findByText("Coach working…")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop Coach" }));
+    expect(ipcMocks.cancelAgentTurn).toHaveBeenCalledOnce();
+
+    act(() => {
+      agentStream.resetAgentStream();
+    });
   });
 });

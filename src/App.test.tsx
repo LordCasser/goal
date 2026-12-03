@@ -63,13 +63,76 @@ vi.mock("./features/onboarding/FeedbackDialog", () => ({
   FeedbackDialog: ({ open }: { open: boolean }) => open ? <div role="dialog" aria-label="Send feedback" /> : null,
 }));
 let nextCoachInstance = 0;
-vi.mock("./features/agent/AgentPanel", () => ({ AgentPanel: ({ cycleId,initialDraft,focusedTaskId }: { cycleId:string|null;initialDraft?:string;focusedTaskId?:string }) => {
-  const instance = useRef(++nextCoachInstance).current;
-  const [draft, setDraft] = useState(initialDraft ?? "");
-  useEffect(() => { if (initialDraft !== undefined && draft === "") setDraft(initialDraft); }, [draft, initialDraft]);
-  return <section aria-label="Coach context" data-instance={instance}><span>{cycleId}</span><input aria-label="Coach draft" value={draft} onChange={(event) => setDraft(event.target.value)} />{initialDraft && <input aria-label="Issue discussion" value={initialDraft} data-task={focusedTaskId} readOnly/>}</section>;
-} }));
-vi.mock("./features/agent/IssuePanel", () => ({ IssuePanel: ({onDiscuss,onLocateTask}:{onDiscuss: (cycleId:string,prompt:string,taskId:string)=>void;onLocateTask:(cycleId:string,taskId:string)=>void}) => <><button onClick={()=>onDiscuss("day-plan","Check this issue","task-1")}>Discuss diagnostic</button><button onClick={()=>onLocateTask("day-plan","task-1")}>Locate diagnostic</button></> }));
+vi.mock("./features/agent/AgentPanel", () => ({
+  AgentPanel: ({
+    cycleId,
+    initialReference,
+    focusedTaskId,
+  }: {
+    cycleId: string | null;
+    initialReference?: { reference: { title: string; badge?: string | null; detail?: string | null }; requestId: number } | null;
+    focusedTaskId?: string | null;
+  }) => {
+    const instance = useRef(++nextCoachInstance).current;
+    const [draft, setDraft] = useState("");
+    return (
+      <section aria-label="Coach context" data-instance={instance}>
+        <span>{cycleId}</span>
+        <input aria-label="Coach draft" value={draft} onChange={(event) => setDraft(event.target.value)} />
+        {initialReference && (
+          <span
+            role="note"
+            aria-label="Issue reference"
+            data-task={focusedTaskId ?? ""}
+          >
+            {initialReference.reference.title} · {initialReference.reference.badge}
+          </span>
+        )}
+      </section>
+    );
+  },
+}));
+vi.mock("./features/agent/IssuePanel", () => ({
+  IssuePanel: ({
+    onDiscuss,
+    onLocateTask,
+  }: {
+    onDiscuss: (
+      cycleId: string,
+      reference: {
+        id: string;
+        kind: "issue";
+        title: string;
+        badge: string;
+        detail: string;
+        cycle_id: string;
+        task_id: string;
+        issue_type: string;
+      },
+    ) => void;
+    onLocateTask: (cycleId: string, taskId: string) => void;
+  }) => (
+    <>
+      <button
+        onClick={() =>
+          onDiscuss("day-plan", {
+            id: "issue:not_sure_what_to_do_next:task-1",
+            kind: "issue",
+            title: "Optimize Goal app",
+            badge: "Next step",
+            detail: "Check this issue",
+            cycle_id: "day-plan",
+            task_id: "task-1",
+            issue_type: "not_sure_what_to_do_next",
+          })
+        }
+      >
+        Discuss diagnostic
+      </button>
+      <button onClick={() => onLocateTask("day-plan", "task-1")}>Locate diagnostic</button>
+    </>
+  ),
+}));
 vi.mock("./features/later/LaterPanel", () => ({
   LaterPanel: () => <section role="region" aria-label="Later drawer" />,
 }));
@@ -182,7 +245,7 @@ describe("workspace / calendar transitions", () => {
   });
 });
 
-it("hands an issue to Coach as a draft and can locate it from Calendar",async()=>{
+it("hands an issue to Coach as a reference chip and can locate it from Calendar",async()=>{
   mount();
   const issues=await screen.findByRole("button",{name:"Issues"});
   await waitFor(()=>expect((issues as HTMLButtonElement).disabled).toBe(false));
@@ -191,9 +254,11 @@ it("hands an issue to Coach as a draft and can locate it from Calendar",async()=
   fireEvent.click(await screen.findByRole("button",{name:"Locate diagnostic"}));
   expect(screen.getByRole("tab",{name:"Workspace"}).getAttribute("aria-selected")).toBe("true");
   fireEvent.click(screen.getByRole("button",{name:"Discuss diagnostic"}));
-  const draft=await screen.findByRole("textbox",{name:"Issue discussion"});
-  expect((draft as HTMLInputElement).value).toBe("Check this issue");
-  expect(draft.getAttribute("data-task")).toBe("task-1");
+  const refChip=await screen.findByRole("note",{name:"Issue reference"});
+  expect(refChip.textContent).toContain("Optimize Goal app");
+  expect(refChip.textContent).toContain("Next step");
+  expect(refChip.getAttribute("data-task")).toBe("task-1");
+  expect((screen.getByRole("textbox",{name:"Coach draft"}) as HTMLInputElement).value).toBe("");
   expect(planning).not.toHaveBeenCalled();
 });
 

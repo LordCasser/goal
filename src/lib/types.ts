@@ -270,6 +270,7 @@ export interface PreviewSummary {
 export type TaskSnapshot = Omit<Task, "id" | "cycle_id" | "proposal" | "copied_from_task_id" | "title" | "note" | "completed" | "subtasks" | "position" | "created_at"> & {
   original_exists: boolean;
   title: string | null;
+  note?: string | null;
   completed: boolean | null;
   subtasks: Subtask[] | null;
   position: number | null;
@@ -356,6 +357,10 @@ export interface ModelConfig {
   output_types: OutputType[];
   /** User-declared (design D1); defaults to true when omitted on the wire. */
   supports_tools: boolean;
+  /** Optional per-model protocol override (Solaris Agent v0.14.0). Inherits provider `api_format` when omitted. */
+  api_format?: ApiFormat | null;
+  /** Optional per-model endpoint URL override (Solaris Agent v0.14.0). Inherits provider `base_url` when omitted. */
+  base_url?: string | null;
 }
 
 /** `providers::config::ProviderConfig`. Empty `id` means "add" (store assigns id). */
@@ -433,21 +438,97 @@ export interface AgentPageContext {
   selected_date: string | null;
 }
 
-/** Tagged payloads stored per message type (mirrors turn.rs MessagePayload). */
+/** Structured item attached above the Coach composer (planning issue, task, or cycle). */
+export interface CoachReference {
+  id: string;
+  kind: "issue" | "task" | "cycle";
+  title: string;
+  badge?: string | null;
+  detail?: string | null;
+  cycle_id?: string | null;
+  task_id?: string | null;
+  issue_type?: string | null;
+}
+
+/** Tagged payloads stored per message type (mirrors runtime.rs / turn.rs). */
 export type MessagePayload =
-  | { kind: "text"; text: string }
-  | { kind: "model_text"; text: string }
-  | { kind: "function_call"; id: string; name: string; arguments: unknown }
+  | { kind: "text"; text: string; references?: CoachReference[] }
+  | {
+      kind: "model_text";
+      text: string;
+      reasoning?: string;
+      rewind_point_id?: string;
+      user_prompt_for_retry?: string;
+      user_references_for_retry?: CoachReference[];
+    }
+  | {
+      kind: "function_call";
+      id: string;
+      call_ref?: string;
+      name: string;
+      arguments: unknown;
+      status?: string | null;
+      duration_ms?: number | null;
+    }
   | {
       kind: "function_result";
       tool_call_id: string;
+      call_ref?: string;
       name: string;
       result: unknown;
       is_error: boolean;
+      duration_ms?: number | null;
     }
   | { kind: "app_tool_result"; name: string; result: unknown };
 
-/** `ai::agent::turn::ConversationView` — the global Coach conversation. */
+export interface PendingInteractionView {
+  interaction_id: string;
+  turn_id: string;
+  kind: string;
+  question: string;
+  options: string[];
+  multi_select: boolean;
+  expires_at: string | null;
+}
+
+export interface ContextBudgetView {
+  model: string;
+  context_tokens: number;
+  estimated_input_tokens: number;
+  reserved_output_tokens: number;
+  headroom_tokens: number;
+  available_input_tokens: number;
+  remaining_input_tokens: number;
+  ratio: number;
+  soft_trigger_tokens: number;
+  blocking_trigger_tokens: number;
+  compacting: boolean;
+}
+
+export interface RuntimeUsageView {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  reasoning: number;
+}
+
+export interface ActiveModelView {
+  provider_id: string;
+  provider_name: string;
+  model_id: string;
+  model_key: string;
+  supports_tools: boolean;
+  available_efforts: string[];
+}
+
+export interface SafePointView {
+  point_id: string;
+  seq: number;
+  kind: string;
+}
+
+/** `ai::runtime::RuntimeConversationView` — the global Coach conversation. */
 export interface ConversationView {
   expires_at: number | null;
   context_idle_minutes: number;
@@ -457,11 +538,20 @@ export interface ConversationView {
   active_skill: string | null;
   last_error: string | null;
   messages: MessageView[];
+  pending_interactions?: PendingInteractionView[];
+  context_budget?: ContextBudgetView | null;
+  usage?: RuntimeUsageView | null;
+  active_model?: ActiveModelView | null;
+  active_effort?: string | null;
+  safe_points?: SafePointView[];
+  loaded_skills?: string[];
 }
 
-/** `ai::agent::turn::TurnResult` — outcome of one sent message. */
+/** `ai::runtime::RuntimeTurnResult` — outcome of starting or running one turn. */
 export interface TurnResult {
   conversation_id: string;
+  turn_id?: string | null;
+  status?: string;
   revision: number;
   active_skill: string | null;
   reply: string;

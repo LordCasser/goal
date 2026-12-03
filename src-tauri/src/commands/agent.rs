@@ -10,64 +10,16 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::ai::agent::context::{PageContext, TurnContext};
-use crate::ai::agent::turn::{self, ConversationView, ToolExecutor, TurnResult};
+use crate::ai::agent::turn;
 use crate::ai::llm::resolve;
 use crate::ai::llm::RealProvider;
 use crate::ai::review::IssueCache;
+use crate::ai::runtime::{
+    GoalAgentRuntime, ReferencedContextInput, RuntimeConversationView, RuntimeTurnResult,
+};
 use crate::db::Db;
 use crate::error::AppResult;
-use crate::events::emit_agent_conversation_updated;
 use crate::providers::service::AiSettingsState;
-
-struct AppTools {
-    models: serde_json::Value,
-}
-impl ToolExecutor for AppTools {
-    fn definitions(
-        &self,
-        skill: crate::ai::llm::types::AgentSkill,
-        supported: bool,
-    ) -> Vec<crate::ai::llm::types::ToolDef> {
-        crate::ai::tools::ToolRegistry.definitions(skill, supported)
-    }
-    fn execute(
-        &self,
-        db: &Db,
-        cycle_id: &str,
-        call: &crate::ai::llm::types::ToolCallRecord,
-    ) -> turn::ToolOutcome {
-        if call.name == "propose_settings" && call.arguments["change"]["setting"] == "active_model"
-        {
-            let change = &call.arguments["change"];
-            let available = self.models["available"].as_array().is_some_and(|models| {
-                models.iter().any(|m| {
-                    m["provider_id"] == change["provider_id"] && m["model_id"] == change["model_id"]
-                })
-            });
-            if !available {
-                return turn::ToolOutcome {
-                    tool_call_id: call.id.clone(),
-                    name: call.name.clone(),
-                    result: serde_json::json!({"code":"provider_not_verified","error":"Select an exact verified provider/model pair returned by get_settings."}),
-                    is_error: true,
-                    activated_skill: None,
-                };
-            }
-        }
-        let mut outcome = crate::ai::tools::ToolRegistry.execute(db, cycle_id, call);
-        if call.name == "get_settings" && !outcome.is_error {
-            outcome.result["models"] = self.models.clone();
-        }
-        outcome
-    }
-}
-fn executor(ai: Option<&AiSettingsState>) -> Arc<dyn ToolExecutor> {
-    Arc::new(AppTools {
-        models: ai
-            .map(crate::ai::actions::model_choices)
-            .unwrap_or(serde_json::Value::Null),
-    })
-}
 
 #[tauri::command]
 pub fn get_agent_actions(db: State<'_, Db>) -> AppResult<Vec<crate::ai::actions::PendingAction>> {
@@ -75,23 +27,34 @@ pub fn get_agent_actions(db: State<'_, Db>) -> AppResult<Vec<crate::ai::actions:
 }
 
 /// Deliberately not a model tool. Only the user's approval card calls this.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn resolve_agent_action(
     app: AppHandle<tauri::Wry>,
     db: State<'_, Db>,
     ai: State<'_, AiSettingsState>,
+    runtime: State<'_, GoalAgentRuntime>,
     scheduler: State<'_, crate::service::reminders::Scheduler>,
     cycle_id: String,
     action_id: String,
     approve: bool,
 ) -> AppResult<()> {
-    let mut decision_guard = turn::DecisionGuard::begin(&db)?;
+    runtime.ensure_no_active_turn().await?;
     let item = crate::ai::actions::claim(&db, &cycle_id, &action_id, approve)?;
     if approve {
         let result = crate::ai::actions::apply(&db, &ai, &item.action).await;
         crate::ai::actions::finish(&db, &action_id, result.is_ok())?;
         result?;
         scheduler.wake();
+        if matches!(
+            item.action,
+            crate::ai::actions::Action::Settings(
+                crate::ai::actions::SettingAction::ActiveModel { .. }
+                    | crate::ai::actions::SettingAction::Locale { .. }
+            )
+        ) {
+            let _ = runtime.sync_surface().await;
+        }
     }
     let locale = crate::i18n::for_db(&db)?;
     let summary = if item.summary_key.is_empty() {
@@ -146,9 +109,10 @@ pub async fn resolve_agent_action(
         ),
     );
     let result = serde_json::json!({"summary_key":item.summary_key,"details":item.details,"decision":decision,"operation":operation});
-    decision_guard.record(
-        serde_json::json!({"text":receipt,"result":result,"target_kind":"action","target_id":action_id,"decision":decision}),
-    )?;
+    let receipt_payload = serde_json::json!({"text":receipt,"result":result,"target_kind":"action","target_id":action_id,"decision":decision});
+    runtime
+        .record_approval_receipt(&receipt, receipt_payload)
+        .await;
     // Invalidation only; all data is reread from the authoritative stores.
     use tauri::Emitter;
     let _ = app.emit("agent:actions_changed", ());
@@ -174,128 +138,131 @@ fn build_provider(
 }
 
 #[tauri::command]
-pub async fn start_agent_conversation(db: State<'_, Db>) -> AppResult<ConversationView> {
-    let conn = db.pool().get()?;
-    crate::repository::agent::get_or_create_conversation(&conn, crate::service::now_ms())?;
-    drop(conn);
-    turn::get_conversation(&db)?
-        .ok_or_else(|| crate::error::AppError::Internal("Coach conversation missing".into()))
+pub async fn start_agent_conversation(
+    runtime: State<'_, GoalAgentRuntime>,
+) -> AppResult<RuntimeConversationView> {
+    runtime.start_conversation().await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn send_agent_message(
-    app: AppHandle<tauri::Wry>,
-    db: State<'_, Db>,
-    ai: State<'_, AiSettingsState>,
+    runtime: State<'_, GoalAgentRuntime>,
     cycle_id: Option<String>,
     text: String,
     focused_task_id: Option<String>,
     page_context: Option<PageContext>,
-) -> AppResult<TurnResult> {
-    if text.trim().is_empty() {
-        return Err(crate::error::AppError::validation(
-            "invalid_message",
-            "a message needs text",
-        ));
-    }
-    let (provider, resolved) = build_provider(&ai)?;
-    let result = turn::run_turn(
-        &db,
-        provider,
-        resolved,
-        executor(Some(&ai)),
-        &TurnContext {
-            cycle_id,
-            focused_task_id,
-            page: page_context,
-        },
-        &text,
-    )
-    .await?;
-    emit_agent_conversation_updated(&app, &result.conversation_id, result.revision);
-    Ok(result)
+    effort: Option<String>,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+    skill_id: Option<String>,
+    references: Option<Vec<ReferencedContextInput>>,
+    interrupt: Option<bool>,
+) -> AppResult<RuntimeTurnResult> {
+    let model_override = provider_id.zip(model_id);
+    runtime
+        .send_message_with_interrupt(
+            TurnContext {
+                cycle_id,
+                focused_task_id,
+                page: page_context,
+            },
+            &text,
+            effort,
+            model_override,
+            skill_id,
+            references.unwrap_or_default(),
+            interrupt.unwrap_or(false),
+        )
+        .await
 }
 
 #[tauri::command]
-pub async fn get_agent_conversation(db: State<'_, Db>) -> AppResult<Option<ConversationView>> {
-    turn::get_conversation(&db)
+pub async fn get_agent_conversation(
+    runtime: State<'_, GoalAgentRuntime>,
+) -> AppResult<Option<RuntimeConversationView>> {
+    runtime.get_conversation().await
+}
+
+#[tauri::command]
+pub async fn cancel_agent_turn(runtime: State<'_, GoalAgentRuntime>) -> AppResult<()> {
+    runtime.cancel_turn().await
+}
+
+#[tauri::command]
+pub async fn new_agent_session(
+    runtime: State<'_, GoalAgentRuntime>,
+) -> AppResult<RuntimeConversationView> {
+    runtime.new_session().await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn rewind_agent_turn(
+    runtime: State<'_, GoalAgentRuntime>,
+    point_id: String,
+    resend_prompt: Option<String>,
+    cycle_id: Option<String>,
+    focused_task_id: Option<String>,
+    page_context: Option<PageContext>,
+    effort: Option<String>,
+    references: Option<Vec<ReferencedContextInput>>,
+) -> AppResult<RuntimeTurnResult> {
+    let turn_ctx = if cycle_id.is_some() || focused_task_id.is_some() || page_context.is_some() {
+        Some(TurnContext {
+            cycle_id,
+            focused_task_id,
+            page: page_context,
+        })
+    } else {
+        None
+    };
+    runtime
+        .rewind_turn(
+            &point_id,
+            resend_prompt,
+            turn_ctx,
+            effort,
+            references.unwrap_or_default(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn resolve_agent_interaction(
+    runtime: State<'_, GoalAgentRuntime>,
+    interaction_id: String,
+    response: serde_json::Value,
+) -> AppResult<()> {
+    runtime.resolve_interaction(&interaction_id, response).await
 }
 
 /// Activate the cycle-specific planning skill, then ask the configured model
 /// to begin the conversation. The entry is useful without a second Send.
 #[tauri::command]
 pub async fn start_planning(
-    app: AppHandle<tauri::Wry>,
-    db: State<'_, Db>,
-    ai: State<'_, AiSettingsState>,
+    runtime: State<'_, GoalAgentRuntime>,
     cycle_id: String,
     page_context: Option<PageContext>,
-) -> AppResult<TurnResult> {
-    let (provider, resolved) = build_provider(&ai)?;
-    if resolved.config.connection_verified_at.is_none() {
-        return Err(crate::error::AppError::validation(
-            "provider_not_verified",
-            "Test and save the model configuration before planning.",
-        ));
-    }
-    let result = turn::run_app_tool(
-        &db,
-        executor(None).as_ref(),
-        &cycle_id,
-        "start_planning",
-        serde_json::json!({}),
-    )?;
-    emit_agent_conversation_updated(&app, &result.conversation_id, result.revision);
-    let result = turn::run_turn(
-        &db,
-        provider,
-        resolved,
-        executor(Some(&ai)),
-        &TurnContext {
-            cycle_id: Some(cycle_id.clone()),
-            focused_task_id: None,
-            page: page_context,
-        },
-        &crate::i18n::text(crate::i18n::for_db(&db)?, "prompt.plan", &[]),
-    )
-    .await?;
-    emit_agent_conversation_updated(&app, &result.conversation_id, result.revision);
-    Ok(result)
+) -> AppResult<RuntimeTurnResult> {
+    runtime.start_planning(cycle_id, page_context).await
 }
 
 #[tauri::command]
 pub async fn start_goal_setting(
-    app: AppHandle<tauri::Wry>,
-    db: State<'_, Db>,
+    runtime: State<'_, GoalAgentRuntime>,
     cycle_id: String,
     task_id: String,
-) -> AppResult<TurnResult> {
-    let result = turn::run_app_tool(
-        &db,
-        executor(None).as_ref(),
-        &cycle_id,
-        "start_goal_setting",
-        serde_json::json!({ "task_id": task_id }),
-    )?;
-    emit_agent_conversation_updated(&app, &result.conversation_id, result.revision);
-    Ok(result)
+) -> AppResult<RuntimeTurnResult> {
+    runtime.start_goal_setting(cycle_id, task_id).await
 }
 
 #[tauri::command]
 pub async fn start_prioritization(
-    app: AppHandle<tauri::Wry>,
-    db: State<'_, Db>,
+    runtime: State<'_, GoalAgentRuntime>,
     cycle_id: String,
-) -> AppResult<TurnResult> {
-    let result = turn::run_app_tool(
-        &db,
-        executor(None).as_ref(),
-        &cycle_id,
-        "start_prioritization",
-        serde_json::json!({}),
-    )?;
-    emit_agent_conversation_updated(&app, &result.conversation_id, result.revision);
-    Ok(result)
+) -> AppResult<RuntimeTurnResult> {
+    runtime.start_prioritization(cycle_id).await
 }
 
 /// Read current diagnostics and freshness. An explicit AI refresh propagates

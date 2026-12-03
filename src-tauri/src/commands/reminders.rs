@@ -36,6 +36,7 @@ fn emit_changed(app: &tauri::AppHandle<tauri::Wry>) {
 /// System notification delivery through the synchronous platform adapter.
 /// Desktop permission state is system-managed and therefore deliberately not
 /// represented as a fabricated `granted` value.
+#[derive(Default)]
 pub struct SystemNotifier;
 
 impl SystemNotifier {

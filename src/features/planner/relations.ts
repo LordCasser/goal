@@ -70,6 +70,27 @@ export function dailyGoal(task: TaskNode, tasks: TaskGraph, cycles: Map<string, 
   return null;
 }
 
+/** Resolve tooltip ownership for a daily task: prefers its long-term goal, falling back to an independent weekly goal. */
+export function dailyTooltipTarget(
+  task: TaskNode,
+  tasks: TaskGraph,
+  cycles: Map<string, Cycle>,
+): { goal: TaskNode; via: TaskNode | null; kind: "month" | "week" } | null {
+  const longTerm = dailyGoal(task, tasks, cycles);
+  if (longTerm) return { ...longTerm, kind: "month" };
+  if (cycles.get(task.cycle_id)?.type !== "day") return null;
+  const seen = new Set([task.id]);
+  let current = task.parent_id ? tasks.get(task.parent_id) : undefined;
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    if (cycles.get(current.cycle_id)?.type === "week") {
+      return { goal: current, via: null, kind: "week" };
+    }
+    current = current.parent_id ? tasks.get(current.parent_id) : undefined;
+  }
+  return null;
+}
+
 export function directRelations(id: string | null, tasks: TaskGraph, cycles: Map<string, Cycle>) {
   const selected = id ? tasks.get(id) : undefined;
   const parent = selected?.parent_id ? tasks.get(selected.parent_id) : undefined;

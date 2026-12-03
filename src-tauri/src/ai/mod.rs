@@ -16,5 +16,6 @@ pub mod tools;
 pub mod actions;
 pub mod period_analysis;
 pub mod persona;
+pub mod runtime;
 pub mod skills;
 pub mod tool_catalog;

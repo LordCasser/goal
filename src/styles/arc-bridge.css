@@ -1,0 +1,80 @@
+/*
+ * Arc UI token bridge mapped onto Goal's white and gray light themes.
+ * Keeps offline-first IBM Plex Sans typography and paper-and-ink surfaces.
+ */
+
+:root {
+  --bg: var(--surface-canvas);
+  --surface: var(--surface-content);
+  --surface-raised: var(--surface-content);
+  --surface-muted: var(--surface-subtle);
+  --surface-2: var(--surface-subtle);
+  --surface-3: var(--surface-hover);
+
+  --foreground: var(--text-primary);
+  --ink: var(--text-primary);
+  --ink-2: var(--text-secondary);
+  --ink-3: var(--text-hint);
+  --text-muted: var(--text-hint);
+
+  --border: var(--border-light);
+  --border-subtle: color-mix(in oklab, var(--border-light) 70%, transparent);
+  --border-strong: color-mix(in oklab, var(--border-control) 42%, var(--border-light));
+
+  --accent: var(--color-focus);
+  --accent-soft: var(--surface-focus);
+  --accent-ink: var(--surface-content);
+
+  --success: var(--color-success);
+  --success-soft: var(--surface-success);
+  --warning: var(--color-accent-strong);
+  --warning-soft: var(--surface-proposal);
+  --danger: var(--color-danger);
+  --danger-soft: var(--surface-danger);
+
+  /* Calm chart series for the read-only ContextWindow breakdown */
+  --series-1: var(--color-focus);
+  --series-2: var(--text-secondary);
+  --series-3: var(--color-accent);
+  --series-4: var(--color-success);
+
+  --font-body: var(--font-sans);
+  --font-display: var(--font-sans);
+
+  --arc-text-xs: 0.75rem;
+  --arc-text-sm: 0.8125rem;
+  --arc-text-base: 0.875rem;
+  --arc-text-lg: 1rem;
+
+  --radius-control: 8px;
+  --radius-panel: 10px;
+  --radius-surface: 12px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --duration-instant: 120ms;
+  --duration-fast: 160ms;
+  --duration-standard: 240ms;
+  --duration-considered: 420ms;
+  --duration-spring: 520ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --shadow-floating:
+    0 3px 10px color-mix(in oklab, var(--text-primary) 6%, transparent),
+    0 12px 28px color-mix(in oklab, var(--text-primary) 10%, transparent);
+}
+
+:root[data-theme="gray"] {
+  --border-strong: color-mix(in oklab, var(--border-control) 50%, var(--border-light));
+}

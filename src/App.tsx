@@ -15,8 +15,9 @@ import { PlannerWorkspace } from "./features/planner/PlannerWorkspace";
 import { WindowBar } from "./features/desktop/WindowBar";
 import { matchesPrimaryShortcut } from "./lib/platform";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
-import { getSettings, startPlanning, type AgentPageContext } from "./lib/ipc";
+import { getSettings, startPlanning, type AgentPageContext, type CoachReference } from "./lib/ipc";
 import { completeAgentTurn, initEventInvalidation, invalidateAgentEffects, qk } from "./lib/events";
+import { initAgentStreamListener } from "./lib/agentStream";
 import { PanelMotion } from "./ui/PanelMotion";
 import { AppContextMenu } from "./ui/AppContextMenu";
 import { applyTheme, isTheme } from "./lib/theme";
@@ -33,7 +34,7 @@ export default function App() {
   const queryClient = useQueryClient();
   const [leftPanel, setLeftPanel] = useState<"later" | "trash" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [coachSeed, setCoachSeed] = useState<{prompt:string;taskId:string|null}|null>(null);
+  const [coachReference, setCoachReference] = useState<{ reference: CoachReference; requestId: number } | null>(null);
   const [revealTask,setRevealTask] = useState<{cycleId:string;taskId:string;requestId:number}|null>(null);
   // Right-side context panel (design.md §3.1): the coach conversation or the
   // planning-issue report, both scoped to the cycle the workspace targets.
@@ -94,25 +95,30 @@ export default function App() {
   const planWithAI = (id: string) => {
     if (planning.isPending || queryClient.isMutating({ mutationKey: qk.agentDecision() }) > 0) return;
     selectActiveCycle(id);
-    setCoachSeed(null);
+    setCoachReference(null);
     setRightPanel("agent");
     planning.mutate({ cycleId: id, pageContext });
   };
 
-  // Backend events → react-query invalidation. The unlisten cleanup is async
-  // because the listeners themselves are registered asynchronously.
+  // Backend events → react-query invalidation + live agent streaming store.
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    const unlisteners: Array<() => void> = [];
     initEventInvalidation(queryClient).then((fn) => {
       if (disposed) fn();
-      else unlisten = fn;
+      else unlisteners.push(fn);
     }).catch(() => {
       // Without events the UI just stops self-refreshing; queries still work.
     });
+    initAgentStreamListener().then((fn) => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
+    }).catch(() => {
+      // Streaming degrades gracefully to polling in non-Tauri contexts.
+    });
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const fn of unlisteners) fn();
     };
   }, [queryClient]);
 
@@ -151,8 +157,8 @@ export default function App() {
         issuesActive={rightPanel === "issues"}
         onToggleLater={() => setLeftPanel((panel) => panel === "later" ? null : "later")}
         onToggleTrash={() => setLeftPanel((panel) => panel === "trash" ? null : "trash")}
-        onReviewChanges={(id) => { setCoachSeed(null); selectActiveCycle(id); setRightPanel("agent"); }}
-        onToggleAgent={() => { setCoachSeed(null); setRightPanel((p) => (p === "agent" ? null : "agent")); }}
+        onReviewChanges={(id) => { setCoachReference(null); selectActiveCycle(id); setRightPanel("agent"); }}
+        onToggleAgent={() => { setCoachReference(null); setRightPanel((p) => (p === "agent" ? null : "agent")); }}
         onToggleIssues={() => setRightPanel((p) => (p === "issues" ? null : "issues"))}
         view={view}
         onSwitchView={switchView}
@@ -183,14 +189,23 @@ export default function App() {
           </div>
         </main>
         <PanelMotion open={rightPanel === "agent"} keepMounted>
-          <AgentPanel cycleId={activeCycleId} pageContext={pageContext} initialDraft={rightPanel === "agent" ? coachSeed?.prompt : undefined} focusedTaskId={rightPanel === "agent" ? coachSeed?.taskId : null} onClose={() => {setCoachSeed(null);setRightPanel(null);}}
-            externalPlanning={planning.isPending} planningError={planning.error} />
+          <AgentPanel
+            open={rightPanel === "agent"}
+            cycleId={activeCycleId}
+            pageContext={pageContext}
+            initialReference={rightPanel === "agent" ? coachReference : null}
+            focusedTaskId={rightPanel === "agent" ? (coachReference?.reference.task_id ?? null) : null}
+            onClose={() => { setCoachReference(null); planning.reset(); setRightPanel(null); }}
+            externalPlanning={planning.isPending}
+            planningError={planning.error}
+            onClearPlanningError={() => planning.reset()}
+          />
         </PanelMotion>
         <PanelMotion open={rightPanel === "issues" && activeCycleId !== null}>
           {activeCycleId && <IssuePanel key={`issues:${activeCycleId}`} cycleId={activeCycleId} onClose={() => setRightPanel(null)}
             onOpenSettings={() => setSettingsOpen(true)}
             onLocateTask={(cycleId,taskId) => {switchView("workspace");selectActiveCycle(cycleId);setRevealTask({cycleId,taskId,requestId:Date.now()});}}
-            onDiscuss={(cycleId,prompt,taskId) => {selectActiveCycle(cycleId);setCoachSeed({prompt,taskId});setRightPanel("agent");}} />}
+            onDiscuss={(cycleId,reference) => {selectActiveCycle(cycleId);setCoachReference({reference,requestId:Date.now()});setRightPanel("agent");}} />}
         </PanelMotion>
       </div>
       <SettingsDialog

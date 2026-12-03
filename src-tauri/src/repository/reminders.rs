@@ -201,8 +201,7 @@ pub fn mark_dismissed(conn: &Connection, ids: &[String], at: i64) -> AppResult<u
     if ids.is_empty() {
         return Ok(0);
     }
-    let placeholders = std::iter::repeat("?")
-        .take(ids.len())
+    let placeholders = std::iter::repeat_n("?", ids.len())
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
@@ -358,8 +357,7 @@ pub fn purge_for_cycle_subtree(conn: &Connection, cycle_ids: &[String]) -> AppRe
     if cycle_ids.is_empty() {
         return Ok(0);
     }
-    let placeholders = std::iter::repeat("?")
-        .take(cycle_ids.len())
+    let placeholders = std::iter::repeat_n("?", cycle_ids.len())
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!("SELECT id FROM tasks WHERE cycle_id IN ({placeholders}) ORDER BY id");
@@ -389,8 +387,7 @@ pub fn purge_for_cycle_impact(
     let mut clauses = Vec::new();
     let mut bound: Vec<rusqlite::types::Value> = Vec::new();
     if !cycle_ids.is_empty() {
-        let placeholders = std::iter::repeat("?")
-            .take(cycle_ids.len())
+        let placeholders = std::iter::repeat_n("?", cycle_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
         clauses.push(format!(
@@ -403,8 +400,7 @@ pub fn purge_for_cycle_impact(
         );
     }
     if !task_ids.is_empty() {
-        let placeholders = std::iter::repeat("?")
-            .take(task_ids.len())
+        let placeholders = std::iter::repeat_n("?", task_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
         clauses.push(format!(

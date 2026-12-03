@@ -17,7 +17,7 @@ pub mod types;
 pub use fake::{FakeProvider, FakeTurn};
 pub use real::RealProvider;
 pub use resolved::{resolve, ResolvedProvider};
-pub use tools::{to_spec, tool_definitions};
+pub use tools::to_spec;
 pub use types::{
     AgentMessage, AgentRequest, AgentResponse, AgentRole, AgentSkill, LlmRequest, ToolCallRecord,
     ToolDef, Usage,
@@ -30,9 +30,9 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 
 pub trait LlmProvider: Send + Sync {
     /// One conversational round: request in, text + tool calls out.
-    fn generate_agent(&self, req: AgentRequest) -> BoxFuture<Result<AgentResponse, AgentError>>;
+    fn generate_agent(&self, req: AgentRequest) -> BoxFuture<'_, Result<AgentResponse, AgentError>>;
     /// Single structured prompt (clarity-style evaluation), JSON out.
-    fn generate_json(&self, req: LlmRequest) -> BoxFuture<Result<serde_json::Value, AgentError>>;
+    fn generate_json(&self, req: LlmRequest) -> BoxFuture<'_, Result<serde_json::Value, AgentError>>;
 }
 
 /// Errors the agent loop understands; `code()` is the IPC-visible token

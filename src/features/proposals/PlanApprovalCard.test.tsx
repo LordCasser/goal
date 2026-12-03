@@ -79,3 +79,44 @@ it("blocks approval while the agent is still working and exposes changed breakdo
   expect(screen.getByText("A reviewable design")).toBeDefined();
   expect(screen.getByText("45 minutes")).toBeDefined();
 });
+
+it("displays note diffs and folds 3+ task previews with batch Apply all", async () => {
+  const t1: Task = { ...task, id: "t1", title: "Goal 1", note: "Updated note" };
+  const t2: Task = { ...task, id: "t2", title: "Goal 2", note: "" };
+  const t3: Task = { ...task, id: "t3", title: "Goal 3", note: "" };
+  pending = {
+    cycle_id: "day",
+    count: 3,
+    tasks: [t1, t2, t3],
+    deletion_impacts: {},
+    originals: {
+      t1: { ...original, title: "Goal 1", note: "Old note" },
+      t2: { ...original, original_exists: false, title: null, note: null },
+      t3: { ...original, original_exists: false, title: null, note: null },
+    },
+  };
+  const resolvedIds: string[] = [];
+  invoke.mockImplementation(async (cmd: string, args: { taskId?: string; approve?: boolean }) => {
+    if (cmd === "get_pending_task_cycles") return ["day"];
+    if (cmd === commands.getPlannerState) return { cycles: [{ id: "day", title: "Tuesday plan", starts_on: "2026-09-15" }] };
+    if (cmd === commands.getPreviewSummary) return pending;
+    if (cmd === commands.getEditorWorkspace) return { tasks: committed };
+    if (cmd === "resolve_coach_task_preview") {
+      if (args.taskId) resolvedIds.push(args.taskId);
+      pending = { ...pending, tasks: pending.tasks.filter((item) => item.id !== args.taskId), count: Math.max(0, pending.count - 1) };
+      return null;
+    }
+    return null;
+  });
+
+  mount();
+  expect(await screen.findByText("Old note")).toBeDefined();
+  expect(screen.getByText("Updated note")).toBeDefined();
+  expect(screen.queryByText("Goal 3")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "展开其余 1 项" }));
+  expect(screen.getByText("Goal 3")).toBeDefined();
+
+  fireEvent.click(screen.getByRole("button", { name: "全部确认" }));
+  await waitFor(() => expect(resolvedIds).toEqual(["t1", "t2", "t3"]));
+});

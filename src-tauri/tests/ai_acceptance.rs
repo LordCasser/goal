@@ -9,7 +9,7 @@
 mod common;
 
 use common::TestDb;
-use planner_lib::ai::agent::turn::{NopExecutor, ToolExecutor, ToolOutcome};
+use planner_lib::ai::agent::turn::{NopExecutor, ToolExecutor};
 use planner_lib::ai::llm::types::ToolCallRecord;
 use planner_lib::ai::tools::ToolRegistry;
 
@@ -83,7 +83,7 @@ fn review_degrades_silently_without_a_provider() {
     // Resolving a provider without configuration fails with the stable code
     // the UI maps to the settings entry — and nothing else breaks.
     let settings = planner_lib::providers::service::AiSettingsState::load(
-        &std::env::temp_dir().join("planner-nonexistent-test"),
+        std::env::temp_dir().join("planner-nonexistent-test"),
     )
     .unwrap();
     let error = planner_lib::ai::llm::resolve(&settings).unwrap_err();

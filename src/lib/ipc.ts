@@ -154,6 +154,10 @@ export const commands = {
   startAgentConversation: "start_agent_conversation",
   sendAgentMessage: "send_agent_message",
   getAgentConversation: "get_agent_conversation",
+  cancelAgentTurn: "cancel_agent_turn",
+  newAgentSession: "new_agent_session",
+  rewindAgentTurn: "rewind_agent_turn",
+  resolveAgentInteraction: "resolve_agent_interaction",
   startPlanning: "start_planning",
   analyzePlanningPeriod: "analyze_planning_period",
   startGoalSetting: "start_goal_setting",
@@ -506,22 +510,82 @@ export function startAgentConversation(): Promise<ConversationView> {
   return invoke<ConversationView>(commands.startAgentConversation);
 }
 
+export interface SendAgentMessageOptions {
+  effort?: string | null;
+  provider_id?: string | null;
+  model_id?: string | null;
+  skill_id?: string | null;
+  references?: import("./types").CoachReference[];
+  interrupt?: boolean;
+}
+
 export function sendAgentMessage(
   cycle_id: string | null,
   text: string,
   focused_task_id?: string | null,
   page_context?: import("./types").AgentPageContext | null,
+  options?: SendAgentMessageOptions,
 ): Promise<TurnResult> {
-  return invoke<TurnResult>(commands.sendAgentMessage, {
+  const args: Record<string, unknown> = {
     cycleId: cycle_id,
     text,
     focusedTaskId: focused_task_id ?? null,
     pageContext: page_context ?? null,
-  });
+  };
+  if (options?.effort) args.effort = options.effort;
+  if (options?.provider_id) args.providerId = options.provider_id;
+  if (options?.model_id) args.modelId = options.model_id;
+  if (options?.skill_id) args.skillId = options.skill_id;
+  if (options?.references && options.references.length > 0) {
+    args.references = options.references;
+  }
+  if (options?.interrupt) args.interrupt = true;
+  return invoke<TurnResult>(commands.sendAgentMessage, args);
 }
 
 export function getAgentConversation(): Promise<ConversationView | null> {
   return invoke<ConversationView | null>(commands.getAgentConversation);
+}
+
+export function cancelAgentTurn(): Promise<void> {
+  return invoke<void>(commands.cancelAgentTurn);
+}
+
+export function newAgentSession(): Promise<ConversationView> {
+  return invoke<ConversationView>(commands.newAgentSession);
+}
+
+export function rewindAgentTurn(args: {
+  pointId: string;
+  resendPrompt?: string | null;
+  cycleId?: string | null;
+  focusedTaskId?: string | null;
+  pageContext?: import("./types").AgentPageContext | null;
+  effort?: string | null;
+  references?: import("./types").CoachReference[];
+}): Promise<TurnResult> {
+  const payload: Record<string, unknown> = {
+    pointId: args.pointId,
+    resendPrompt: args.resendPrompt ?? null,
+    cycleId: args.cycleId ?? null,
+    focusedTaskId: args.focusedTaskId ?? null,
+    pageContext: args.pageContext ?? null,
+  };
+  if (args.effort) payload.effort = args.effort;
+  if (args.references && args.references.length > 0) {
+    payload.references = args.references;
+  }
+  return invoke<TurnResult>(commands.rewindAgentTurn, payload);
+}
+
+export function resolveAgentInteraction(
+  interaction_id: string,
+  response: Record<string, unknown>,
+): Promise<void> {
+  return invoke<void>(commands.resolveAgentInteraction, {
+    interactionId: interaction_id,
+    response,
+  });
 }
 
 export function startPlanning(

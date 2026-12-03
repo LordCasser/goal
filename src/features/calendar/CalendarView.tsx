@@ -86,17 +86,21 @@ export function CalendarView({ active = true, onClose, onActiveCycleChange, onPa
   const [weekScrollTarget, setWeekScrollTarget] = useState<{ date: string; animate: boolean } | null>(() => ({ date: todayISO(), animate: false }));
   const { error, run, dismiss } = useActionError();
 
-  const bounds = view === "month" ? monthBounds(anchor) : weekBounds(anchor);
+  const { data: planner } = useQuery({ queryKey: qk.plannerState(), queryFn: getPlannerState });
+  const { data: settings } = useQuery({ queryKey: qk.settings(), queryFn: getSettings });
+  const weekStartDay = settings?.week_start_day ?? 1;
+  const bounds = view === "month" ? monthBounds(anchor) : weekBounds(anchor, weekStartDay);
   const visibleStart = formatDate(bounds.start, { year: "numeric", month: "short", day: "numeric" });
   const visibleEnd = formatDate(bounds.end, { year: "numeric", month: "short", day: "numeric" });
-  const rangeKey = useMemo(() => [RANGE_KEY, bounds.start, bounds.end] as const, [bounds.start, bounds.end]);
+  const rangeKey = useMemo(() => [RANGE_KEY, bounds.start, bounds.end, weekStartDay] as const, [bounds.start, bounds.end, weekStartDay]);
   const { data: range, isLoading } = useQuery({
     queryKey: rangeKey,
     queryFn: () => getCalendarRange(bounds.start, bounds.end),
   });
-  const { data: planner } = useQuery({ queryKey: qk.plannerState(), queryFn: getPlannerState });
-  const { data: settings } = useQuery({ queryKey: qk.settings(), queryFn: getSettings });
-  const weekStartDay = settings?.week_start_day ?? 1;
+  const weekdayOrder = useMemo(() => {
+    const startOffset = (((Math.trunc(weekStartDay) - 1) % 7) + 7) % 7;
+    return Array.from({ length: 7 }, (_, i) => (startOffset + i) % 7);
+  }, [weekStartDay]);
   const cycles = planner?.cycles ?? [];
   const planCycleIds = calendarPlanCycleIds(cycles, range?.grid_start ?? bounds.start, range?.grid_end ?? bounds.end);
   const plans = useQuery({
@@ -376,9 +380,9 @@ export function CalendarView({ active = true, onClose, onActiveCycleChange, onPa
                 view === "week" ? "calendar-week-grid" : "min-w-[720px] grid-cols-7 gap-1",
               )}
             >
-              {WEEKDAY_LABELS.map((label, index) => (
-                  <div key={label} role="columnheader" className="text-caption font-medium text-hint">
-                    {t(`calendar.weekday.${index}`)}
+              {weekdayOrder.map((dayIndex) => (
+                  <div key={WEEKDAY_LABELS[dayIndex]} role="columnheader" className="text-caption font-medium text-hint">
+                    {t(`calendar.weekday.${dayIndex}`)}
                   </div>
                 ))}
               {days.map((day) => (

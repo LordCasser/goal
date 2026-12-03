@@ -92,7 +92,7 @@ impl ConnectionSettings {
     }
 }
 
-fn is_loopback_url(raw_url: &str) -> bool {
+pub(crate) fn is_loopback_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
         return false;
     };

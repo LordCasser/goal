@@ -37,14 +37,15 @@ impl ProposalKind {
 ///
 /// `original_exists = false` records "the task did not exist before the agent
 /// touched it" — reverting must delete the row. Otherwise every proposal-
-/// controlled field is the value it had when it entered preview mode. User
-/// notes are not proposal-controlled and remain on the task row. `None` for fields
-/// that were SQL `NULL` (`Some(None)` in the snapshot, flattened to `None`
-/// columns in storage).
+/// controlled field is the value it had when it entered preview mode. `None`
+/// for fields that were SQL `NULL` (including `note` on legacy pre-M0018
+/// snapshots, which restore leaves untouched).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSnapshot {
     pub original_exists: bool,
     pub title: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     pub completed: Option<bool>,
     pub subtasks: Option<Vec<Subtask>>,
     pub position: Option<i64>,
@@ -62,6 +63,7 @@ impl TaskSnapshot {
         Self {
             original_exists: true,
             title: Some(task.title.clone()),
+            note: Some(task.note.clone()),
             completed: Some(task.completed),
             subtasks: Some(task.subtasks.clone()),
             position: Some(task.position),
@@ -79,6 +81,7 @@ impl TaskSnapshot {
         Self {
             original_exists: false,
             title: None,
+            note: None,
             completed: None,
             subtasks: None,
             position: None,
@@ -99,6 +102,10 @@ impl TaskSnapshot {
             return false;
         }
         self.title.as_deref() == Some(task.title.as_str())
+            && self
+                .note
+                .as_deref()
+                .is_none_or(|note| note == task.note.as_str())
             && self.completed == Some(task.completed)
             && self.subtasks.as_deref() == Some(task.subtasks.as_slice())
             && self.position == Some(task.position)

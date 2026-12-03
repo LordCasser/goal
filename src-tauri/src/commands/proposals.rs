@@ -15,14 +15,20 @@ pub fn get_pending_task_cycles(db: State<'_, Db>) -> AppResult<Vec<String>> {
 }
 
 #[tauri::command]
-pub fn resolve_coach_task_preview(
+pub async fn resolve_coach_task_preview(
     app: tauri::AppHandle<tauri::Wry>,
     db: State<'_, Db>,
+    runtime: State<'_, crate::ai::runtime::GoalAgentRuntime>,
     task_id: String,
     approve: bool,
 ) -> AppResult<()> {
-    let mutation = crate::ai::actions::resolve_task_preview(&db, &task_id, approve)?;
+    runtime.ensure_no_active_turn().await?;
+    let (mutation, receipt_text, receipt_payload) =
+        crate::ai::actions::resolve_task_preview_with_receipt(&db, &task_id, approve)?;
     emit_mutation(&app, &mutation);
+    runtime
+        .record_approval_receipt(&receipt_text, receipt_payload)
+        .await;
     use tauri::Emitter;
     let _ = app.emit("agent:actions_changed", ());
     Ok(())

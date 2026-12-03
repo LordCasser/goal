@@ -83,6 +83,17 @@ describe("task ownership", () => {
     const previewGraph=indexTasks([[root],[{...week,proposal:"upsert"}],[day]]);
     expect(taskColor(day,previewGraph)).toBe(ROOT_PALETTE.blue);
   });
+  it("inherits color from an independent weekly root and switches when linked to a long-term goal", () => {
+    const indepWeek = task("indep-weekly", "w", null, { root_color_key: "green" });
+    const linkedDay = task("linked-day", "d", indepWeek.id);
+    const graph = indexTasks([[root], [indepWeek], [linkedDay]]);
+    expect(taskColor(indepWeek, graph)).toBe(ROOT_PALETTE.green);
+    expect(taskColor(linkedDay, graph)).toBe(ROOT_PALETTE.green);
+    const linkedWeek = { ...indepWeek, parent_id: root.id, root_color_key: null };
+    graph.set(indepWeek.id, linkedWeek);
+    expect(taskColor(linkedWeek, graph)).toBe(ROOT_PALETTE.blue);
+    expect(taskColor(linkedDay, graph)).toBe(ROOT_PALETTE.blue);
+  });
   it("does not hang on malformed parent cycles", () => {
     const a = task("a", "w", "b"), b = task("b", "w", "a");
     expect(taskColor(a, indexTasks([[a,b]]))).toBeNull();

@@ -50,7 +50,7 @@ export function getLocale(): Locale { return isLocale(i18n.language) ? i18n.lang
 
 export function applyLocale(locale: Locale): void {
   if (!isLocale(locale)) return;
-  void i18n.changeLanguage(locale);
+  if (i18n.language !== locale) void i18n.changeLanguage(locale);
   if (typeof document !== "undefined") document.documentElement.lang = locale;
   try { localStorage.setItem(CACHE_KEY, locale); } catch { /* Cache is optional. */ }
 }

@@ -18,6 +18,8 @@ export type PanelShellProps = {
   subtitle?: string;
   /** Compact inline metadata, used by Coach to keep one header row. */
   headerDetails?: ReactNode;
+  /** Whether a keepMounted panel is currently open; defaults to true for mounted-when-open panels. */
+  open?: boolean;
   onClose: () => void;
   /** 外壳自管 Escape；调用方可追加自己的按键处理（如候选回答 ⌘1…⌘9）。 */
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
@@ -29,6 +31,7 @@ export function PanelShell({
   title,
   subtitle,
   headerDetails,
+  open = true,
   onClose,
   onKeyDown,
   children,
@@ -36,18 +39,57 @@ export function PanelShell({
   const { t } = useTranslation("ai");
   const panelRef = useRef<HTMLElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const wasVisible = useRef(false);
+
   useEffect(() => {
     const panel = panelRef.current;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    returnFocus.current = previous;
-    // Agent panels can stay mounted while hidden. An inert ancestor must not
-    // claim focus during initial mount.
-    if (panel?.closest("[inert]")) return;
-    // Changing the contextual cycle while typing must leave the task cursor intact.
-    const editingTask = previous instanceof HTMLTextAreaElement && previous.closest("[data-task-id]");
-    if (!panel?.contains(previous) && !editingTask) panel?.focus({ preventScroll: true });
+    if (!panel) return;
+
+    const syncVisibility = () => {
+      const isVisible = open && !panel.closest("[inert]");
+      if (isVisible && !wasVisible.current) {
+        wasVisible.current = true;
+        const previous =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!panel.contains(previous)) {
+          returnFocus.current = previous;
+        }
+        // Changing the contextual cycle while typing must leave the task cursor intact.
+        const editingTask =
+          previous instanceof HTMLTextAreaElement && previous.closest("[data-task-id]");
+        if (!panel.contains(previous) && !editingTask) {
+          panel.focus({ preventScroll: true });
+        }
+      } else if (!isVisible && wasVisible.current) {
+        wasVisible.current = false;
+        if (panel.contains(document.activeElement) && returnFocus.current?.isConnected) {
+          returnFocus.current.focus({ preventScroll: true });
+        }
+      }
+    };
+
+    syncVisibility();
+
+    const motionAncestor = panel.closest(".panel-motion");
+    const observer =
+      motionAncestor && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncVisibility)
+        : null;
+    if (observer && motionAncestor) {
+      observer.observe(motionAncestor, { attributes: true, attributeFilter: ["inert"] });
+    }
+
     return () => {
-      if (panel?.contains(document.activeElement) && previous?.isConnected) previous.focus({ preventScroll: true });
+      observer?.disconnect();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    return () => {
+      if (panel?.contains(document.activeElement) && returnFocus.current?.isConnected) {
+        returnFocus.current.focus({ preventScroll: true });
+      }
     };
   }, []);
   const close = () => {

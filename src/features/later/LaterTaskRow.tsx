@@ -120,6 +120,10 @@ export function LaterTaskRow({
 
   const onTitleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (preview || promote.isPending || e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    if (!title.trim()) {
+      setTitle(task.title);
+      return;
+    }
     commit();
     addBelow.mutate();
   };
@@ -184,6 +188,18 @@ export function LaterTaskRow({
         {preview && <span className="h-7 shrink-0 pr-2 text-[11px] leading-7 text-secondary">{task.proposal === "delete" ? t("later.previewDelete") : t("later.preview")}</span>}
         {/* 行内动作在 hover 或键盘进入条目时显露（design.md 5.1/10）。 */}
         <div className={preview ? "hidden" : "flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100"}>
+          {task.title.trim() !== "" && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setDetailOpen(true)}
+              disabled={promote.isPending}
+              aria-label={t("task.openDetails", { title: task.title })}
+              title={t("task.openDetailsTitle")}
+            >
+              <DetailIcon />
+            </Button>
+          )}
           <span ref={promoteAnchor} className="inline-flex">
             <Button
               variant="ghost"
@@ -210,6 +226,17 @@ export function LaterTaskRow({
           </Button>
         </div>
       </div>
+      {task.note.trim() !== "" && (
+        <p
+          role="note"
+          className={cn(
+            "m-0 line-clamp-2 whitespace-pre-wrap break-words pb-1 pl-8 pr-2 text-[12px] leading-[18px]",
+            task.completed ? "text-hint" : "text-secondary",
+          )}
+        >
+          {task.note.trim()}
+        </p>
+      )}
       {deletion.dialog}
       {deletion.error && <p role="alert" className="text-caption text-danger">{deletion.error}</p>}
       {promote.error && <p role="alert" className="text-caption text-danger">{errorMessage(promote.error)}</p>}
@@ -239,6 +266,24 @@ export function LaterTaskRow({
 }
 
 /** 细线几何图标：16px、1.5 描边（design.md 4.3 图标语言）。 */
+function DetailIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="h-3.5 w-3.5 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+      <path d="M5 6h6M5 8.5h6M5 11h3.5" />
+    </svg>
+  );
+}
+
 function PromoteIcon() {
   return (
     <svg

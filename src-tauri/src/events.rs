@@ -87,6 +87,7 @@ pub fn emit_proposals_changed<R: Runtime>(app: &tauri::AppHandle<R>, cycle_id: &
 /// Agent conversation change notice (add-ai-planning-core task 9.3): the
 /// payload identifies the conversation; business data stays in the database.
 pub const AGENT_CONVERSATION_UPDATED: &str = "agent:conversation_updated";
+pub const AGENT_STREAM: &str = "agent:stream";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentConversationPayload {
@@ -106,4 +107,8 @@ pub fn emit_agent_conversation_updated<R: Runtime>(
             revision,
         },
     );
+}
+
+pub fn emit_agent_stream<R: Runtime>(app: &tauri::AppHandle<R>, payload: &serde_json::Value) {
+    let _ = app.emit(AGENT_STREAM, payload);
 }

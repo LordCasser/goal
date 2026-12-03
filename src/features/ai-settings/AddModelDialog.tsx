@@ -8,12 +8,25 @@
  */
 import { useEffect, useId, useState, type JSX } from "react";
 
-import { Button, Checkbox, Dialog, Input } from "../../ui";
-import type { ModelConfig } from "../../lib/ipc";
+import { Button, Checkbox, Dialog, Input, Select, SelectItem } from "../../ui";
+import type { ApiFormat, ModelConfig } from "../../lib/ipc";
 import { useTranslation } from "../../lib/i18n";
+
+const MODEL_API_FORMATS: ReadonlyArray<{ value: ApiFormat; label: string }> = [
+  { value: "anthropic_messages", label: "Anthropic Messages" },
+  { value: "openai_chat_completions", label: "OpenAI Chat Completions" },
+  { value: "openai_responses", label: "OpenAI Responses" },
+];
+
+const MODEL_BASE_URL_RE = /^https?:\/\/[^\s?#\\]+$/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export type AddModelDialogProps = {
   open: boolean;
+  /** Non-null when editing an existing model in place. */
+  initialModel?: ModelConfig | null;
+  /** Other model IDs already saved on this provider (excluding the edited row). */
+  existingModelIds?: string[];
   onClose: () => void;
   /** 传入已通过本对话框校验的完整 ModelConfig；关闭对话框由调用方负责。 */
   onSave: (model: ModelConfig) => void;
@@ -38,54 +51,89 @@ function LockIcon(): JSX.Element {
   );
 }
 
-export function AddModelDialog({ open, onClose, onSave }: AddModelDialogProps): JSX.Element {
+export function AddModelDialog({
+  open,
+  initialModel = null,
+  existingModelIds = [],
+  onClose,
+  onSave,
+}: AddModelDialogProps): JSX.Element {
   const { t } = useTranslation("ai");
   const modelIdInputId = useId();
   const contextInputId = useId();
   const outputInputId = useId();
+  const formatInputId = useId();
+  const baseUrlInputId = useId();
 
   const [modelId, setModelId] = useState("");
   const [contextWindow, setContextWindow] = useState("");
   const [maxOutput, setMaxOutput] = useState("");
   const [supportsTools, setSupportsTools] = useState(true);
+  const [apiFormatOverride, setApiFormatOverride] = useState<"" | ApiFormat>("");
+  const [baseUrlOverride, setBaseUrlOverride] = useState("");
 
-  // 打开即重置：取消/关闭丢弃草稿，下一次打开从空值开始。
+  // 打开即初始化：编辑态回填原模型配置，新增态重置为空。
   useEffect(() => {
     if (!open) return;
-    setModelId("");
-    setContextWindow("");
-    setMaxOutput("");
-    setSupportsTools(true);
-  }, [open]);
+    if (initialModel) {
+      setModelId(initialModel.model_id);
+      setContextWindow(String(initialModel.context_window));
+      setMaxOutput(String(initialModel.max_output_tokens));
+      setSupportsTools(initialModel.supports_tools);
+      setApiFormatOverride(initialModel.api_format ?? "");
+      setBaseUrlOverride(initialModel.base_url ?? "");
+    } else {
+      setModelId("");
+      setContextWindow("");
+      setMaxOutput("");
+      setSupportsTools(true);
+      setApiFormatOverride("");
+      setBaseUrlOverride("");
+    }
+  }, [open, initialModel]);
 
-  // 镜像 config 层校验：model_id 非空、窗口/输出为正整数（task 1.3）。
+  // 镜像 config 层校验：model_id 非空且唯一、窗口/输出为正整数、可选 base_url 合法（task 1.3）。
+  const trimmedModelId = modelId.trim();
+  const duplicateModelId = trimmedModelId !== "" && existingModelIds.includes(trimmedModelId);
   const contextValue = Number(contextWindow);
   const outputValue = Number(maxOutput);
   const contextInvalid = !Number.isInteger(contextValue) || contextValue <= 0;
   const outputInvalid = !Number.isInteger(outputValue) || outputValue <= 0;
+  const trimmedBaseUrl = baseUrlOverride.trim();
+  const baseUrlInvalid =
+    trimmedBaseUrl !== "" &&
+    (!MODEL_BASE_URL_RE.test(trimmedBaseUrl) || CONTROL_CHAR_RE.test(trimmedBaseUrl));
   const missing: string[] = [];
-  if (modelId.trim() === "") missing.push(t("settings.modelId"));
+  if (trimmedModelId === "") missing.push(t("settings.modelId"));
   if (contextInvalid) missing.push(t("settings.contextWindow"));
   if (outputInvalid) missing.push(t("settings.maxOutput"));
-  const canSave = missing.length === 0;
+  if (baseUrlInvalid) missing.push(t("settings.modelBaseUrl"));
+  const canSave = missing.length === 0 && !duplicateModelId;
 
   const save = () => {
     if (!canSave) return;
-    onSave({
-      model_id: modelId.trim(),
+    const next: ModelConfig = {
+      model_id: trimmedModelId,
       context_window: contextValue,
       max_output_tokens: outputValue,
-      input_types: ["text"],
-      output_types: ["text"],
+      input_types: initialModel?.input_types?.length ? initialModel.input_types : ["text"],
+      output_types: initialModel?.output_types?.length ? initialModel.output_types : ["text"],
       supports_tools: supportsTools,
-    });
+    };
+    if (apiFormatOverride !== "") {
+      next.api_format = apiFormatOverride;
+    }
+    if (trimmedBaseUrl !== "") {
+      next.base_url = trimmedBaseUrl;
+    }
+    onSave(next);
   };
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={t("settings.addModel")}
+      title={initialModel ? t("settings.editModel") : t("settings.addModel")}
       footer={
         <>
           <Button variant="secondary" size="compact" onClick={onClose}>
@@ -107,7 +155,11 @@ export function AddModelDialog({ open, onClose, onSave }: AddModelDialogProps): 
             value={modelId}
             onChange={(e) => setModelId(e.currentTarget.value)}
             placeholder={t("settings.modelIdPlaceholder")}
+            aria-invalid={duplicateModelId || undefined}
           />
+          {duplicateModelId && (
+            <p role="alert" className="text-caption text-danger">{t("settings.duplicateModelId")}</p>
+          )}
         </div>
         <div className="flex flex-col gap-1">
           <label htmlFor={contextInputId} className="text-caption text-secondary">
@@ -158,7 +210,40 @@ export function AddModelDialog({ open, onClose, onSave }: AddModelDialogProps): 
             <span className="text-body text-primary">{t("settings.completeModel")}</span>
           </Checkbox>
         </div>
-        {!canSave && (
+        <div className="flex flex-col gap-1 border-t border-light pt-3">
+          <label htmlFor={formatInputId} className="text-caption text-secondary">
+            {t("settings.modelApiFormat")}
+          </label>
+          <Select
+            id={formatInputId}
+            aria-label={t("settings.modelApiFormat")}
+            value={apiFormatOverride === "" ? "__inherit__" : apiFormatOverride}
+            onValueChange={(value) =>
+              setApiFormatOverride(value === "__inherit__" ? "" : (value as ApiFormat))
+            }
+            triggerClassName="w-full"
+          >
+            <SelectItem value="__inherit__">{t("settings.inheritProvider")}</SelectItem>
+            {MODEL_API_FORMATS.map((format) => (
+              <SelectItem key={format.value} value={format.value}>
+                {format.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={baseUrlInputId} className="text-caption text-secondary">
+            {t("settings.modelBaseUrl")}
+          </label>
+          <Input
+            id={baseUrlInputId}
+            value={baseUrlOverride}
+            onChange={(e) => setBaseUrlOverride(e.currentTarget.value)}
+            placeholder={t("settings.modelBaseUrlPlaceholder")}
+            aria-invalid={baseUrlInvalid || undefined}
+          />
+        </div>
+        {missing.length > 0 && (
           <p className="text-caption text-hint">{t("settings.modelIncomplete", { items: missing.join(t("common.listSeparator")) })}</p>
         )}
       </div>

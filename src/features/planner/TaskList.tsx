@@ -571,8 +571,7 @@ function TaskRow({
         setDetailOpen(true);
       }}
       className={[
-        "task-row group relative flex flex-col rounded-md",
-        hasNote ? "overflow-hidden border border-light bg-content" : "items-start gap-0.5 py-1 pr-1",
+        "task-row group relative flex flex-col rounded-md py-1 pr-1",
         "transition-colors duration-150",
         dragging ? "opacity-45" : "",
         node.proposal ? "bg-focus-surface/60 ring-1 ring-inset ring-focus/15" : "hover:bg-hover",
@@ -580,7 +579,7 @@ function TaskRow({
       style={{ marginLeft: row.depth * 20, "--task-color": color ?? "var(--color-focus)" } as CSSProperties}
     >
       {dropBefore !== null && <span aria-hidden="true" className={`pointer-events-none absolute left-1 right-1 z-10 h-0.5 rounded-full bg-focus ${dropBefore ? "top-0" : "bottom-0"}`} />}
-      <div className={`flex min-w-0 w-full items-start gap-0.5 ${hasNote ? "py-1 pr-1" : ""}`}>
+      <div className="flex min-w-0 w-full items-start gap-0.5">
       {!empty && !locked ? (
         <span
           role="button"
@@ -650,31 +649,57 @@ function TaskRow({
         aria-label={t("task.reviewHints", { title: node.title })} aria-describedby={goalTooltip.descriptionId} title={hints} onClick={onReviewIssues}>
         <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true"><path d="M4 14V2h8l-2 3 2 3H4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>}
-      {!empty && !locked && (
-        /* 预览任务沿用相同布局，仅锁定编辑控件。 */
+      {!empty && !node.proposal && (
+        /* 预览任务沿用相同布局，仅锁定编辑控件；已结束周期仍允许打开只读详情。 */
         <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100">
-          <IconButton label={t("task.moveLater", { title: node.title })} title={t("task.moveLaterTitle")} descriptionId={goalTooltip.descriptionId} onClick={onSendToLater}>
-            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-              <circle cx="8" cy="8" r="6.2" />
-              <path d="M8 4.8V8l2.2 1.6" />
+          <IconButton label={t("task.openDetails", { title: node.title })} title={t("task.openDetailsTitle")} descriptionId={goalTooltip.descriptionId} onClick={() => setDetailOpen(true)}>
+            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+              <path d="M5 6h6M5 8.5h6M5 11h3.5" />
             </svg>
           </IconButton>
-          <IconButton label={t("task.delete", { title: node.title })} title={t("cycle.delete")} descriptionId={goalTooltip.descriptionId} onClick={onDelete}>
-            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-              <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" />
-            </svg>
-          </IconButton>
+          {!locked && <>
+            <IconButton label={t("task.moveLater", { title: node.title })} title={t("task.moveLaterTitle")} descriptionId={goalTooltip.descriptionId} onClick={onSendToLater}>
+              <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.2" />
+                <path d="M8 4.8V8l2.2 1.6" />
+              </svg>
+            </IconButton>
+            <IconButton label={t("task.delete", { title: node.title })} title={t("cycle.delete")} descriptionId={goalTooltip.descriptionId} onClick={onDelete}>
+              <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5" />
+              </svg>
+            </IconButton>
+          </>}
         </span>
       )}
       {goalTooltip.tooltip}
       </div>
-      {hasNote && <div role="note" className="w-full border-t border-light bg-subtle px-3 py-2">
-        <p ref={noteRef} className={`m-0 whitespace-pre-wrap break-words text-[12px] leading-[18px] text-secondary ${noteExpanded ? "" : "line-clamp-2"}`}>{note}</p>
-        {noteCanExpand && <button type="button" className="mt-1 text-[11px] leading-[17px] text-focus hover:underline"
-          aria-expanded={noteExpanded} onClick={() => setNoteExpanded((expanded) => !expanded)}>
-          {t(noteExpanded ? "task.noteCollapse" : "task.noteExpand")}
-        </button>}
-      </div>}
+      {hasNote && (
+        <div role="note" className="-mt-0.5 w-full pb-1 pl-[74px] pr-3">
+          <p
+            ref={noteRef}
+            className={`m-0 whitespace-pre-wrap break-words text-[12px] leading-[18px] ${
+              node.completed ? "text-hint" : "text-secondary"
+            } ${noteExpanded ? "" : "line-clamp-2"}`}
+          >
+            {note}
+          </p>
+          {noteCanExpand && (
+            <button
+              type="button"
+              className="mt-0.5 cursor-pointer text-[11px] leading-[16px] text-hint transition-colors hover:text-focus"
+              aria-expanded={noteExpanded}
+              onClick={(event) => {
+                event.stopPropagation();
+                setNoteExpanded((expanded) => !expanded);
+              }}
+            >
+              {t(noteExpanded ? "task.noteCollapse" : "task.noteExpand")}
+            </button>
+          )}
+        </div>
+      )}
     </div>
     {detailOpen && <TaskDetailDialog task={node} locked={locked} onClose={() => setDetailOpen(false)}
       returnFocusTo={titleRef} cycleLabel={cycleLabel} cycleType={cycleType}

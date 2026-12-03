@@ -13,19 +13,21 @@ use crate::repository::tasks;
 
 pub fn get_snapshot(conn: &Connection, task_id: &str) -> AppResult<Option<TaskSnapshot>> {
     conn.query_row(
-        "SELECT original_exists, title, completed, subtasks, position, goal_breakdown, \
+        "SELECT original_exists, title, note, completed, subtasks, position, goal_breakdown, \
          parent_id, root_color_key, needs_refinement, needs_breakdown, created_at \
          FROM task_preview_originals WHERE task_id = ?1",
         params![task_id],
         |row| {
             let original_exists: i64 = row.get("original_exists")?;
             let title: Option<String> = row.get("title")?;
+            let note: Option<String> = row.get("note")?;
             let completed: Option<i64> = row.get("completed")?;
             let subtasks: Option<String> = row.get("subtasks")?;
             let goal_breakdown: Option<String> = row.get("goal_breakdown")?;
             Ok(TaskSnapshot {
                 original_exists: original_exists != 0,
                 title,
+                note,
                 completed: completed.map(|v| v != 0),
                 subtasks: subtasks.and_then(|s| serde_json::from_str(&s).ok()),
                 position: row.get("position")?,
@@ -62,14 +64,15 @@ pub fn save_snapshot(
     let goal_breakdown_json = snapshot.goal_breakdown.as_ref().map(|v| v.to_string());
     conn.execute(
         "INSERT OR IGNORE INTO task_preview_originals \
-         (task_id, cycle_id, original_exists, title, completed, subtasks, position, \
+         (task_id, cycle_id, original_exists, title, note, completed, subtasks, position, \
          goal_breakdown, parent_id, root_color_key, needs_refinement, needs_breakdown, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, COALESCE(?13, unixepoch() * 1000))",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, COALESCE(?14, unixepoch() * 1000))",
         params![
             task_id,
             cycle_id,
             snapshot.original_exists as i64,
             snapshot.title,
+            snapshot.note,
             snapshot.completed.map(|b| b as i64),
             subtasks_json,
             snapshot.position,
@@ -123,6 +126,9 @@ pub fn count_by_cycle(conn: &Connection, cycle_id: &str) -> AppResult<i64> {
 pub fn restore(conn: &Connection, task_id: &str, snapshot: &TaskSnapshot) -> AppResult<()> {
     let mut update = tasks::TaskUpdate::empty();
     update.title = Some(snapshot.title.clone().unwrap_or_default());
+    if let Some(note) = &snapshot.note {
+        update.note = Some(note.clone());
+    }
     update.subtasks = Some(snapshot.subtasks.clone().unwrap_or_default());
     update.completed = Some(snapshot.completed.unwrap_or(false));
     update.goal_breakdown = Some(snapshot.goal_breakdown.clone());

@@ -105,7 +105,91 @@ pub const MIGRATIONS: &[Migration] = &[
         description: "open-ended long-term progress checks",
         sql: M0017_OPEN_ENDED_LONG_TERM,
     },
+    Migration {
+        version: 18,
+        description: "task preview notes",
+        sql: M0018_TASK_PREVIEW_NOTES,
+    },
+    Migration {
+        version: 19,
+        description: "independent weekly root colors",
+        sql: M0019_WEEKLY_ROOT_COLORS,
+    },
 ];
+
+const M0019_WEEKLY_ROOT_COLORS: &str = r#"
+DROP TRIGGER IF EXISTS reject_root_color_outside_long_term_insert;
+DROP TRIGGER IF EXISTS reject_root_color_outside_long_term_update;
+DROP TRIGGER IF EXISTS reject_cycle_type_change_with_root_colors;
+
+CREATE TRIGGER reject_root_color_outside_long_term_insert
+BEFORE INSERT ON tasks
+FOR EACH ROW
+WHEN NEW.root_color_key IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM cycles WHERE id = NEW.cycle_id AND type IN ('month', 'week'))
+BEGIN
+    SELECT RAISE(ABORT, 'root_color_key_requires_long_term_cycle');
+END;
+
+CREATE TRIGGER reject_root_color_outside_long_term_update
+BEFORE UPDATE OF cycle_id, root_color_key ON tasks
+FOR EACH ROW
+WHEN NEW.root_color_key IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM cycles WHERE id = NEW.cycle_id AND type IN ('month', 'week'))
+BEGIN
+    SELECT RAISE(ABORT, 'root_color_key_requires_long_term_cycle');
+END;
+
+CREATE TRIGGER reject_cycle_type_change_with_root_colors
+BEFORE UPDATE OF type ON cycles
+FOR EACH ROW
+WHEN NEW.type NOT IN ('month', 'week')
+     AND EXISTS (SELECT 1 FROM tasks WHERE cycle_id = NEW.id AND root_color_key IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'cycle_with_root_colors_must_stay_long_term');
+END;
+
+-- Backfill existing uncolored independent weekly root tasks with distinct palette
+-- colors (offset past active long-term goal colors so weekly & long-term items
+-- stay visually distinct in parent pickers).
+WITH active_lt_count AS (
+    SELECT COUNT(*) AS offset_n
+    FROM tasks t
+    JOIN cycles c ON c.id = t.cycle_id
+    WHERE c.type = 'month' AND c.id <> 'later' AND c.archived = 0 AND c.finished = 0
+      AND t.root_color_key IS NOT NULL
+      AND trim(t.title) <> ''
+),
+ranked AS (
+    SELECT
+        t.id,
+        ((ROW_NUMBER() OVER (PARTITION BY t.cycle_id ORDER BY t.position, t.created_at, t.id) - 1)
+            + (SELECT offset_n FROM active_lt_count)) % 8 AS color_idx
+    FROM tasks t
+    JOIN cycles c ON c.id = t.cycle_id
+    WHERE c.type = 'week'
+      AND t.parent_id IS NULL
+      AND t.root_color_key IS NULL
+      AND t.proposal IS NULL
+      AND trim(t.title) <> ''
+)
+UPDATE tasks
+SET root_color_key = CASE (SELECT color_idx FROM ranked WHERE ranked.id = tasks.id)
+    WHEN 0 THEN 'red'
+    WHEN 1 THEN 'amber'
+    WHEN 2 THEN 'gold'
+    WHEN 3 THEN 'green'
+    WHEN 4 THEN 'teal'
+    WHEN 5 THEN 'blue'
+    WHEN 6 THEN 'indigo'
+    ELSE 'plum'
+END
+WHERE id IN (SELECT id FROM ranked);
+"#;
+
+const M0018_TASK_PREVIEW_NOTES: &str = r#"
+ALTER TABLE task_preview_originals ADD COLUMN note TEXT;
+"#;
 
 const M0017_OPEN_ENDED_LONG_TERM: &str = r#"
 ALTER TABLE cycles ADD COLUMN progress_check_next TEXT CHECK (
@@ -547,6 +631,100 @@ CREATE TABLE planning_issue_dismissals (
 CREATE INDEX ix_dismissals_cycle ON planning_issue_dismissals(cycle_id);
 "#;
 
+// Extension changes (review / reminders / calendar) land as separate,
+// append-only migrations so each capability owns exactly one version.
+
+const M0006_CYCLE_REVIEWS: &str = r#"
+-- Review-retrospective (change: add-review-retrospective §1). One review per
+-- cycle; the snapshot columns freeze facts/answers at save time.
+CREATE TABLE cycle_reviews (
+    id           TEXT PRIMARY KEY,
+    cycle_id     TEXT NOT NULL UNIQUE REFERENCES cycles(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    is_final     INTEGER NOT NULL DEFAULT 0,
+    facts_json   TEXT NOT NULL,
+    answers_json TEXT NOT NULL,
+    snapshot_at  INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE cycle_review_dispositions (
+    review_id   TEXT NOT NULL REFERENCES cycle_reviews(id) ON DELETE CASCADE,
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    disposition TEXT NOT NULL CHECK (disposition IN ('carry','later','drop')),
+    UNIQUE (review_id, task_id)
+);
+
+-- The review skill joins the persisted skill set: SQLite cannot alter a
+-- CHECK, so the table is rebuilt and the rows carried over.
+CREATE TABLE agent_conversations_new (
+    id             TEXT PRIMARY KEY,
+    cycle_id       TEXT NOT NULL REFERENCES cycles(id) ON DELETE CASCADE,
+    active_turn_id TEXT,
+    revision       INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    active_skill   TEXT CHECK (active_skill IS NULL OR active_skill IN
+                     ('goal_setting','long_term_planning','short_term_planning','prioritization','review')),
+    last_error     TEXT,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO agent_conversations_new
+    SELECT id, cycle_id, active_turn_id, revision, active_skill, last_error, created_at, updated_at
+    FROM agent_conversations;
+DROP TABLE agent_conversations;
+ALTER TABLE agent_conversations_new RENAME TO agent_conversations;
+CREATE INDEX ix_agent_conversations_updated ON agent_conversations(updated_at);
+"#;
+
+const M0007_REMINDERS: &str = r#"
+-- Reminders (change: add-reminders-notifications §1). Polymorphic targets
+-- (task/session/day/cycle) — SQLite cannot foreign-key a union, so cleanup
+-- on target deletion is a service-layer duty guarded by tests.
+CREATE TABLE reminders (
+    id           TEXT PRIMARY KEY,
+    target_kind  TEXT NOT NULL CHECK (target_kind IN ('task','session','day','cycle')),
+    target_id    TEXT NOT NULL,
+    fire_at      INTEGER NOT NULL,
+    quiet_ok     INTEGER NOT NULL DEFAULT 0,
+    fired_at     INTEGER,
+    dismissed_at INTEGER,
+    created_at   INTEGER NOT NULL,
+    UNIQUE (target_kind, target_id, fire_at)
+);
+
+CREATE INDEX ix_reminders_due ON reminders(fire_at) WHERE fired_at IS NULL;
+"#;
+
+const M0008_SESSION_SCHEDULE: &str = r#"
+-- Calendar-time-view (change: add-calendar-time-view §3): a session's planned
+-- wall-clock start. Lifecycle `started_at` keeps its meaning; this column is
+-- the schedule the timeline renders and the budget aggregates.
+ALTER TABLE cycles ADD COLUMN scheduled_start_at INTEGER;
+"#;
+
+const M0009_AGENT_SKILLS: &str = r#"
+-- Preserve messages before the FK cascade triggered by rebuilding the CHECK.
+CREATE TEMP TABLE saved_agent_messages AS SELECT * FROM agent_messages;
+CREATE TABLE agent_conversations_new (
+    id TEXT PRIMARY KEY,
+    cycle_id TEXT NOT NULL REFERENCES cycles(id) ON DELETE CASCADE,
+    active_turn_id TEXT,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    active_skill TEXT CHECK (active_skill IS NULL OR active_skill IN
+      ('goal_setting','long_term_planning','short_term_planning','weekly_planning','daily_planning','prioritization','review','period_analysis','planning_issues')),
+    last_error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO agent_conversations_new SELECT * FROM agent_conversations;
+DROP TABLE agent_conversations;
+ALTER TABLE agent_conversations_new RENAME TO agent_conversations;
+CREATE INDEX ix_agent_conversations_updated ON agent_conversations(updated_at);
+INSERT INTO agent_messages SELECT * FROM saved_agent_messages;
+DROP TABLE saved_agent_messages;
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,6 +807,118 @@ mod tests {
             .expect("note");
         assert!(note.is_empty());
         assert!(columns(&conn, "tasks").contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn task_preview_originals_gains_nullable_note_column() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        apply_up_to(&mut conn, 17);
+        assert!(!columns(&conn, "task_preview_originals").contains(&"note".to_string()));
+        conn.execute(
+            "INSERT INTO cycles (id, title, type) VALUES ('d1', 'Day', 'day')",
+            [],
+        )
+        .expect("cycle");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, title, note, proposal) VALUES ('t1', 'd1', 'Preview', 'keep me', 'upsert')",
+            [],
+        )
+        .expect("task");
+        conn.execute(
+            "INSERT INTO task_preview_originals (task_id, cycle_id, original_exists, title, completed, subtasks, position) VALUES ('t1', 'd1', 1, 'Before', 0, '[]', 0)",
+            [],
+        )
+        .expect("snapshot");
+
+        apply(&mut conn).expect("upgrade");
+        assert!(columns(&conn, "task_preview_originals").contains(&"note".to_string()));
+        let saved_note: Option<String> = conn
+            .query_row(
+                "SELECT note FROM task_preview_originals WHERE task_id = 't1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("saved note");
+        assert_eq!(saved_note, None);
+    }
+
+    #[test]
+    fn weekly_root_color_migration_backfills_independent_weeks_and_updates_triggers() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = ON")
+            .expect("foreign keys");
+        apply_up_to(&mut conn, 18);
+
+        conn.execute(
+            "INSERT INTO cycles (id, title, type) VALUES ('m1', 'Long-term', 'month')",
+            [],
+        )
+        .expect("month");
+        conn.execute(
+            "INSERT INTO cycles (id, title, type, parent_id) VALUES ('w1', 'Week', 'week', 'm1')",
+            [],
+        )
+        .expect("week");
+        conn.execute(
+            "INSERT INTO cycles (id, title, type, parent_id) VALUES ('d1', 'Day', 'day', 'w1')",
+            [],
+        )
+        .expect("day");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, title, root_color_key, position) VALUES ('lt1', 'm1', 'Goal A', 'red', 0)",
+            [],
+        )
+        .expect("lt1");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, title, root_color_key, position) VALUES ('lt2', 'm1', 'Goal B', 'amber', 1)",
+            [],
+        )
+        .expect("lt2");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, title, position) VALUES ('w_indep_1', 'w1', 'SDK update', 0)",
+            [],
+        )
+        .expect("w_indep_1");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, title, position) VALUES ('w_indep_2', 'w1', 'Sentinel update', 1)",
+            [],
+        )
+        .expect("w_indep_2");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, parent_id, title, position) VALUES ('w_linked', 'w1', 'lt1', 'Linked week', 2)",
+            [],
+        )
+        .expect("w_linked");
+        conn.execute(
+            "INSERT INTO tasks (id, cycle_id, parent_id, title, position) VALUES ('d_task', 'd1', 'w_indep_2', 'Daily task', 0)",
+            [],
+        )
+        .expect("d_task");
+
+        apply(&mut conn).expect("upgrade to 19");
+
+        let color_of = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT root_color_key FROM tasks WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .expect("select color")
+        };
+        assert_eq!(color_of("w_indep_1").as_deref(), Some("gold"));
+        assert_eq!(color_of("w_indep_2").as_deref(), Some("green"));
+        assert_eq!(color_of("w_linked"), None);
+        assert_eq!(color_of("d_task"), None);
+
+        // Day tasks still cannot hold a root_color_key directly.
+        assert!(conn
+            .execute(
+                "UPDATE tasks SET root_color_key = 'blue' WHERE id = 'd_task'",
+                [],
+            )
+            .is_err());
     }
 
     /// Applies only migrations up to `max_version`, the state a database
@@ -810,97 +1100,3 @@ mod tests {
         assert_eq!(dismissals, 0, "dismissals cascade with their cycle");
     }
 }
-
-// Extension changes (review / reminders / calendar) land as separate,
-// append-only migrations so each capability owns exactly one version.
-
-const M0006_CYCLE_REVIEWS: &str = r#"
--- Review-retrospective (change: add-review-retrospective §1). One review per
--- cycle; the snapshot columns freeze facts/answers at save time.
-CREATE TABLE cycle_reviews (
-    id           TEXT PRIMARY KEY,
-    cycle_id     TEXT NOT NULL UNIQUE REFERENCES cycles(id) ON DELETE CASCADE,
-    kind         TEXT NOT NULL,
-    is_final     INTEGER NOT NULL DEFAULT 0,
-    facts_json   TEXT NOT NULL,
-    answers_json TEXT NOT NULL,
-    snapshot_at  INTEGER NOT NULL,
-    created_at   INTEGER NOT NULL,
-    updated_at   INTEGER NOT NULL
-);
-
-CREATE TABLE cycle_review_dispositions (
-    review_id   TEXT NOT NULL REFERENCES cycle_reviews(id) ON DELETE CASCADE,
-    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    disposition TEXT NOT NULL CHECK (disposition IN ('carry','later','drop')),
-    UNIQUE (review_id, task_id)
-);
-
--- The review skill joins the persisted skill set: SQLite cannot alter a
--- CHECK, so the table is rebuilt and the rows carried over.
-CREATE TABLE agent_conversations_new (
-    id             TEXT PRIMARY KEY,
-    cycle_id       TEXT NOT NULL REFERENCES cycles(id) ON DELETE CASCADE,
-    active_turn_id TEXT,
-    revision       INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    active_skill   TEXT CHECK (active_skill IS NULL OR active_skill IN
-                     ('goal_setting','long_term_planning','short_term_planning','prioritization','review')),
-    last_error     TEXT,
-    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
-);
-INSERT INTO agent_conversations_new
-    SELECT id, cycle_id, active_turn_id, revision, active_skill, last_error, created_at, updated_at
-    FROM agent_conversations;
-DROP TABLE agent_conversations;
-ALTER TABLE agent_conversations_new RENAME TO agent_conversations;
-CREATE INDEX ix_agent_conversations_updated ON agent_conversations(updated_at);
-"#;
-
-const M0007_REMINDERS: &str = r#"
--- Reminders (change: add-reminders-notifications §1). Polymorphic targets
--- (task/session/day/cycle) — SQLite cannot foreign-key a union, so cleanup
--- on target deletion is a service-layer duty guarded by tests.
-CREATE TABLE reminders (
-    id           TEXT PRIMARY KEY,
-    target_kind  TEXT NOT NULL CHECK (target_kind IN ('task','session','day','cycle')),
-    target_id    TEXT NOT NULL,
-    fire_at      INTEGER NOT NULL,
-    quiet_ok     INTEGER NOT NULL DEFAULT 0,
-    fired_at     INTEGER,
-    dismissed_at INTEGER,
-    created_at   INTEGER NOT NULL,
-    UNIQUE (target_kind, target_id, fire_at)
-);
-
-CREATE INDEX ix_reminders_due ON reminders(fire_at) WHERE fired_at IS NULL;
-"#;
-
-const M0008_SESSION_SCHEDULE: &str = r#"
--- Calendar-time-view (change: add-calendar-time-view §3): a session's planned
--- wall-clock start. Lifecycle `started_at` keeps its meaning; this column is
--- the schedule the timeline renders and the budget aggregates.
-ALTER TABLE cycles ADD COLUMN scheduled_start_at INTEGER;
-"#;
-
-const M0009_AGENT_SKILLS: &str = r#"
--- Preserve messages before the FK cascade triggered by rebuilding the CHECK.
-CREATE TEMP TABLE saved_agent_messages AS SELECT * FROM agent_messages;
-CREATE TABLE agent_conversations_new (
-    id TEXT PRIMARY KEY,
-    cycle_id TEXT NOT NULL REFERENCES cycles(id) ON DELETE CASCADE,
-    active_turn_id TEXT,
-    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    active_skill TEXT CHECK (active_skill IS NULL OR active_skill IN
-      ('goal_setting','long_term_planning','short_term_planning','weekly_planning','daily_planning','prioritization','review','period_analysis','planning_issues')),
-    last_error TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-INSERT INTO agent_conversations_new SELECT * FROM agent_conversations;
-DROP TABLE agent_conversations;
-ALTER TABLE agent_conversations_new RENAME TO agent_conversations;
-CREATE INDEX ix_agent_conversations_updated ON agent_conversations(updated_at);
-INSERT INTO agent_messages SELECT * FROM saved_agent_messages;
-DROP TABLE saved_agent_messages;
-"#;

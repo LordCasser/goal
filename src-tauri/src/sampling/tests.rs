@@ -544,19 +544,20 @@ async fn anthropic_sends_x_api_key_and_version_headers() {
     .await
     .unwrap();
     run(stream).await;
-    let records = captured.lock().unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(header(&records, "x-api-key"), Some(TEST_KEY));
-    assert_eq!(header(&records, "anthropic-version"), Some("2023-06-01"));
-    assert_eq!(header(&records, "authorization"), None);
-    // Sampling preferences (task 3.7): no temperature/top_p; the adapter
-    // fills the protocol-mandatory max_tokens default when none was given…
-    let body = last_body(&records);
-    assert_eq!(body["max_tokens"], serde_json::json!(4096));
-    assert!(body.get("temperature").is_none());
-    assert!(body.get("top_p").is_none());
-    assert_eq!(body["model"], serde_json::json!("replay-model"));
-    drop(records);
+    {
+        let records = captured.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(header(&records, "x-api-key"), Some(TEST_KEY));
+        assert_eq!(header(&records, "anthropic-version"), Some("2023-06-01"));
+        assert_eq!(header(&records, "authorization"), None);
+        // Sampling preferences (task 3.7): no temperature/top_p; the adapter
+        // fills the protocol-mandatory max_tokens default when none was given…
+        let body = last_body(&records);
+        assert_eq!(body["max_tokens"], serde_json::json!(4096));
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("top_p").is_none());
+        assert_eq!(body["model"], serde_json::json!("replay-model"));
+    }
 
     // …and passes an explicit value through untouched.
     let mut explicit = request(&base, ApiFormat::AnthropicMessages);
@@ -577,33 +578,34 @@ async fn openai_chat_sends_bearer_and_maps_tools() {
     req.tools = vec![weather_tool()];
     let stream = sample(req, Timeouts::default()).await.unwrap();
     run(stream).await;
-    let records = captured.lock().unwrap();
-    assert_eq!(
-        header(&records, "authorization"),
-        Some(format!("Bearer {TEST_KEY}").as_str())
-    );
-    assert_eq!(header(&records, "x-api-key"), None);
-    let body = last_body(&records);
-    // Task 3.7: this format gets no max_tokens default and no preferences.
-    assert!(body.get("max_tokens").is_none());
-    assert!(body.get("temperature").is_none());
-    assert_eq!(
-        body["stream_options"]["include_usage"],
-        serde_json::json!(true)
-    );
-    assert_eq!(body["messages"][0]["role"], serde_json::json!("user"));
-    assert_eq!(
-        body["tools"][0],
-        serde_json::json!({
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "Current weather",
-                "parameters": { "type": "object", "properties": {} },
-            }
-        })
-    );
-    drop(records);
+    {
+        let records = captured.lock().unwrap();
+        assert_eq!(
+            header(&records, "authorization"),
+            Some(format!("Bearer {TEST_KEY}").as_str())
+        );
+        assert_eq!(header(&records, "x-api-key"), None);
+        let body = last_body(&records);
+        // Task 3.7: this format gets no max_tokens default and no preferences.
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        assert_eq!(
+            body["stream_options"]["include_usage"],
+            serde_json::json!(true)
+        );
+        assert_eq!(body["messages"][0]["role"], serde_json::json!("user"));
+        assert_eq!(
+            body["tools"][0],
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Current weather",
+                    "parameters": { "type": "object", "properties": {} },
+                }
+            })
+        );
+    }
 
     let mut explicit = request(&base, ApiFormat::OpenaiChatCompletions);
     explicit.max_tokens = Some(512);
@@ -623,24 +625,25 @@ async fn openai_responses_sends_bearer_and_maps_input() {
     });
     let stream = sample(req, Timeouts::default()).await.unwrap();
     run(stream).await;
-    let records = captured.lock().unwrap();
-    assert_eq!(
-        header(&records, "authorization"),
-        Some(format!("Bearer {TEST_KEY}").as_str())
-    );
-    let body = last_body(&records);
-    assert!(body.get("max_output_tokens").is_none());
-    assert_eq!(
-        body["input"][0]["content"][0]["type"],
-        serde_json::json!("input_text")
-    );
-    assert_eq!(
-        body["input"][1]["content"][0]["type"],
-        serde_json::json!("output_text")
-    );
-    assert_eq!(body["tools"][0]["type"], serde_json::json!("function"));
-    assert_eq!(body["tools"][0]["name"], serde_json::json!("get_weather"));
-    drop(records);
+    {
+        let records = captured.lock().unwrap();
+        assert_eq!(
+            header(&records, "authorization"),
+            Some(format!("Bearer {TEST_KEY}").as_str())
+        );
+        let body = last_body(&records);
+        assert!(body.get("max_output_tokens").is_none());
+        assert_eq!(
+            body["input"][0]["content"][0]["type"],
+            serde_json::json!("input_text")
+        );
+        assert_eq!(
+            body["input"][1]["content"][0]["type"],
+            serde_json::json!("output_text")
+        );
+        assert_eq!(body["tools"][0]["type"], serde_json::json!("function"));
+        assert_eq!(body["tools"][0]["name"], serde_json::json!("get_weather"));
+    }
 
     let mut explicit = request(&base, ApiFormat::OpenaiResponses);
     explicit.max_tokens = Some(512);

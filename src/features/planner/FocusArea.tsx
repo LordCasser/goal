@@ -20,12 +20,12 @@ import { useTranslation, formatDuration as formatLocalizedDuration } from "../..
 import { qk } from "../../lib/events";
 import { ReminderPicker } from "../reminders/ReminderPicker";
 
-const DURATION_PRESETS: ReadonlyArray<{ label: string; ms: number | null }> = [
-  { label: "No duration", ms: null },
-  { label: "25m", ms: 25 * 60_000 },
-  { label: "45m", ms: 45 * 60_000 },
-  { label: "60m", ms: 60 * 60_000 },
-  { label: "90m", ms: 90 * 60_000 },
+const DURATION_PRESETS: ReadonlyArray<number | null> = [
+  null,
+  25 * 60_000,
+  45 * 60_000,
+  60 * 60_000,
+  90 * 60_000,
 ];
 
 /** 运行中的计时读数每秒重算一次；没有运行块时不挂定时器。 */
@@ -304,22 +304,23 @@ export function AddFocusBlockForm({
         </Select>
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        {DURATION_PRESETS.map((preset) => {
-          const selected = durationMs === preset.ms;
+        {DURATION_PRESETS.map((presetMs) => {
+          const selected = durationMs === presetMs;
+          const presetLabel = presetMs === null ? t("focus.noDuration") : t(`focus.preset${presetMs / 60_000}`);
           return (
             <button
-              key={preset.ms === null ? t("focus.noDuration") : t(`focus.preset${preset.ms / 60_000}`)}
+              key={presetLabel}
               type="button"
               aria-pressed={selected}
               disabled={saving}
-              onClick={() => setDurationMs(preset.ms)}
+              onClick={() => setDurationMs(presetMs)}
               className={[
                 "h-7 rounded-sm border px-2 text-caption",
                 "transition-colors duration-100",
                 selected ? "border-focus bg-focus-surface text-focus" : "border-control text-secondary hover:bg-hover",
               ].join(" ")}
             >
-              {preset.ms === null ? t("focus.noDuration") : t(`focus.preset${preset.ms / 60_000}`)}
+              {presetLabel}
             </button>
           );
         })}

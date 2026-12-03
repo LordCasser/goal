@@ -634,6 +634,19 @@ pub fn update_session(
     title: String,
     duration_ms: Option<i64>,
 ) -> AppResult<Mutation<Cycle>> {
+    update_session_with_task(db, cycle_id, title, duration_ms, None)
+}
+
+/// Edits a focus block and optionally updates its linked day task.
+/// `task_id`: `None` preserves the current link, `Some(None)` unlinks,
+/// `Some(Some(id))` links to a committed task in the same day cycle.
+pub fn update_session_with_task(
+    db: &Db,
+    cycle_id: &str,
+    title: String,
+    duration_ms: Option<i64>,
+    task_id: Option<Option<String>>,
+) -> AppResult<Mutation<Cycle>> {
     let mut conn = db.pool().get()?;
     let tx = conn
         .transaction()
@@ -657,17 +670,36 @@ pub fn update_session(
             "A started focus block cannot change its duration",
         ));
     }
+    let mut task_link_changed = false;
+    if let Some(next_task_id) = task_id {
+        if let Some(ref tid) = next_task_id {
+            let day_id = target
+                .parent_id
+                .as_deref()
+                .ok_or_else(|| AppError::Internal("session without a day parent".into()))?;
+            let task = tasks_repo::require(&tx, tid)?;
+            if task.cycle_id != day_id || task.title.trim().is_empty() || task.proposal.is_some() {
+                return Err(AppError::validation(
+                    "invalid_focus_task",
+                    "Choose a committed task with a title in this day",
+                ));
+            }
+            crate::service::tasks::ensure_task_editable(&tx, tid, false)?;
+        }
+        task_link_changed = target.task_id != next_task_id;
+        repo::update_session_task(&tx, cycle_id, next_task_id.as_deref())?;
+    }
     repo::update_session_fields(&tx, cycle_id, &title, duration_ms)?;
     let updated = repo::require(&tx, cycle_id)?;
     tx.commit().map_err(|e| AppError::Db(e.to_string()))?;
     let mut mutation = Mutation::new(updated);
     mutation.cycles.push(cycle_id.to_string());
-    mutation.cycles.push(
-        target
-            .parent_id
-            .clone()
-            .unwrap_or_else(|| cycle_id.to_string()),
-    );
+    if let Some(day_id) = &target.parent_id {
+        mutation.cycles.push(day_id.clone());
+        if task_link_changed {
+            mutation.tasks.push(day_id.clone());
+        }
+    }
     Ok(mutation)
 }
 
@@ -1121,16 +1153,15 @@ pub fn copy_uncompleted_from_previous(
     // Cross-cycle links have a parent_id outside this cycle and therefore are
     // visual roots without matching `parent_id IS NULL`. Include every task
     // position so the input row follows those roots too.
-    let mut next_empty_position = tasks_repo::list_with_proposals_by_cycle(&tx, cycle_id)?
+    let base_empty_position = tasks_repo::list_with_proposals_by_cycle(&tx, cycle_id)?
         .iter()
         .map(|task| task.position)
         .max()
         .unwrap_or(-1)
         + 1;
-    for empty_row in target_empty_rows {
+    for (offset, empty_row) in target_empty_rows.into_iter().enumerate() {
         let mut update = tasks_repo::TaskUpdate::empty();
-        update.position = Some(next_empty_position);
-        next_empty_position += 1;
+        update.position = Some(base_empty_position + offset as i64);
         tasks_repo::update(&tx, &empty_row.id, &update)?;
     }
     tx.commit().map_err(|e| AppError::Db(e.to_string()))?;

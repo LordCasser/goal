@@ -246,17 +246,36 @@ pub fn max_visible_root_position(conn: &Connection, cycle_id: &str) -> AppResult
     .map_err(from_rusqlite)
 }
 
-/// Pick the least-used palette key in a cycle. Ties follow the stable palette
-/// order so successive roots spread across colors deterministically.
+/// Pick the least-used palette key in a cycle. For weekly cycles, active
+/// long-term goal colors are also counted so independent weekly items avoid
+/// colliding visually with long-term goals in parent pickers.
 pub fn least_used_root_color(conn: &Connection, cycle_id: &str) -> AppResult<String> {
     let mut counts = [0_i64; ROOT_COLOR_KEYS.len()];
-    let mut stmt = conn
-        .prepare(
-            "SELECT root_color_key, COUNT(*) FROM tasks \
-             WHERE cycle_id = ?1 AND root_color_key IS NOT NULL \
-             GROUP BY root_color_key",
+    let is_week: bool = conn
+        .query_row(
+            "SELECT type = 'week' FROM cycles WHERE id = ?1",
+            params![cycle_id],
+            |row| row.get(0),
         )
-        .map_err(from_rusqlite)?;
+        .unwrap_or(false);
+    let sql = if is_week {
+        "SELECT t.root_color_key, COUNT(*) FROM tasks t
+         JOIN cycles c ON c.id = t.cycle_id
+         WHERE t.root_color_key IS NOT NULL
+           AND (
+             t.cycle_id = ?1
+             OR (
+               c.type = 'month' AND c.id <> 'later' AND c.archived = 0 AND c.finished = 0
+               AND trim(t.title) <> ''
+             )
+           )
+         GROUP BY t.root_color_key"
+    } else {
+        "SELECT root_color_key, COUNT(*) FROM tasks
+         WHERE cycle_id = ?1 AND root_color_key IS NOT NULL
+         GROUP BY root_color_key"
+    };
+    let mut stmt = conn.prepare(sql).map_err(from_rusqlite)?;
     let rows = stmt
         .query_map(params![cycle_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

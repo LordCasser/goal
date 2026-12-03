@@ -68,9 +68,21 @@ export function completeAgentTurn(client: QueryClient, result: TurnResult): void
     if (!previous || previous.revision > result.revision) return previous;
     const messages = new Map(previous.messages.map((message) => [message.id, message]));
     for (const message of result.messages) messages.set(message.id, message);
-    return { ...previous, active_turn_id: null, revision: result.revision,
-      active_skill: result.active_skill, last_error: null,
-      messages: [...messages.values()].sort((a, b) => a.sequence_number - b.sequence_number) };
+    const nextTurnId =
+      result.status === "started" ? (result.turn_id ?? previous.active_turn_id) : null;
+    const pendingInteractions =
+      result.status === "started" && nextTurnId
+        ? (previous.pending_interactions ?? []).filter((item) => item.turn_id === nextTurnId)
+        : [];
+    return {
+      ...previous,
+      active_turn_id: nextTurnId,
+      revision: result.revision,
+      active_skill: result.active_skill,
+      last_error: null,
+      pending_interactions: pendingInteractions,
+      messages: [...messages.values()].sort((a, b) => a.sequence_number - b.sequence_number),
+    };
   });
 }
 

@@ -14,7 +14,7 @@
 //! original bytes are never silently destroyed.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,31 @@ pub struct ModelConfig {
     /// billed request and can produce false negatives. Defaults to `true`.
     #[serde(default = "default_supports_tools")]
     pub supports_tools: bool,
+    /// Optional per-model wire protocol override for multi-protocol gateways
+    /// (Solaris Agent `v0.14.0` `model-catalog@0.6.0`). Inherits the provider's
+    /// `api_format` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_format: Option<ApiFormat>,
+    /// Optional per-model endpoint base URL override. Inherits the provider's
+    /// `base_url` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+impl ModelConfig {
+    /// Effective wire protocol for this model, falling back to `provider.api_format`.
+    pub fn effective_api_format(&self, provider: &ProviderConfig) -> ApiFormat {
+        self.api_format.unwrap_or(provider.api_format)
+    }
+
+    /// Effective endpoint base URL for this model, falling back to `provider.base_url`.
+    pub fn effective_base_url<'a>(&'a self, provider: &'a ProviderConfig) -> &'a str {
+        self.base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(provider.base_url.as_str())
+    }
 }
 
 fn default_supports_tools() -> bool {
@@ -125,9 +150,10 @@ struct ProviderState {
 /// All mutating methods persist atomically before committing to the in-memory
 /// state, so memory never runs ahead of the file. `ProviderStore` is
 /// `Send + Sync` and meant to live in Tauri managed state.
+#[derive(Clone)]
 pub struct ProviderStore {
     path: PathBuf,
-    state: Mutex<ProviderState>,
+    state: Arc<Mutex<ProviderState>>,
 }
 
 impl ProviderStore {
@@ -139,7 +165,7 @@ impl ProviderStore {
         let state = read_state(&path)?;
         Ok(Self {
             path,
-            state: Mutex::new(state),
+            state: Arc::new(Mutex::new(state)),
         })
     }
 
@@ -429,6 +455,14 @@ pub(crate) fn validate(provider: &ProviderConfig) -> AppResult<()> {
                 "output_types can only be [\"text\"]",
             ));
         }
+        if let Some(ref model_base_url) = model.base_url {
+            if !is_http_base_url(model_base_url) {
+                return Err(AppError::validation(
+                    "invalid_base_url",
+                    "model base_url must be an http(s) URL; local http endpoints are allowed",
+                ));
+            }
+        }
     }
     provider.connection.validate()?;
     super::headers::normalize_names(&provider.extra_headers)?;
@@ -439,7 +473,11 @@ pub(crate) fn validate(provider: &ProviderConfig) -> AppResult<()> {
 /// remainder. Plain `http` stays legal on purpose: local runtimes
 /// (Ollama, LM Studio, llama.cpp, vLLM) are ordinary providers.
 fn is_http_base_url(url: &str) -> bool {
-    if url.chars().any(char::is_whitespace) {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control())
+        || url.contains('?')
+        || url.contains('#')
+        || url.contains('\\')
+    {
         return false;
     }
     match url.split_once("://") {
@@ -492,6 +530,8 @@ mod tests {
             input_types: vec![InputType::Text],
             output_types: vec![OutputType::Text],
             supports_tools: true,
+            api_format: None,
+            base_url: None,
         }
     }
 
@@ -894,6 +934,49 @@ mod tests {
         invalid.connection = ConnectionSettings::Proxy { url: "http://user:secret@localhost:7890".into() };
         assert!(store.add(invalid).is_err());
         assert!(!std::fs::read_to_string(dir.path().join("providers.json")).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn per_model_api_format_and_base_url_overrides_round_trip_and_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::load(dir.path()).unwrap();
+
+        let mut gateway = sample_provider();
+        gateway.base_url = "https://router.example/v1".into();
+        gateway.api_format = ApiFormat::OpenaiChatCompletions;
+        let mut claude = sample_model();
+        claude.model_id = "claude-sonnet".into();
+        claude.api_format = Some(ApiFormat::AnthropicMessages);
+        claude.base_url = Some("https://router.example/anthropic".into());
+        gateway.models.push(claude);
+
+        let saved = store.add(gateway).expect("save multi-protocol gateway");
+        let reloaded = ProviderStore::load(dir.path())
+            .unwrap()
+            .get(&saved.id)
+            .unwrap();
+        assert_eq!(reloaded.models[0].api_format, None);
+        assert_eq!(reloaded.models[0].base_url, None);
+        assert_eq!(
+            reloaded.models[0].effective_api_format(&reloaded),
+            ApiFormat::OpenaiChatCompletions
+        );
+        assert_eq!(
+            reloaded.models[0].effective_base_url(&reloaded),
+            "https://router.example/v1"
+        );
+        assert_eq!(
+            reloaded.models[1].effective_api_format(&reloaded),
+            ApiFormat::AnthropicMessages
+        );
+        assert_eq!(
+            reloaded.models[1].effective_base_url(&reloaded),
+            "https://router.example/anthropic"
+        );
+
+        let mut bad = sample_provider();
+        bad.models[0].base_url = Some("ftp://invalid.example".into());
+        assert_rejected(store.add(bad), "invalid_base_url");
     }
 
 }

@@ -51,11 +51,19 @@ pub enum FocusAction {
         day_cycle_id: String,
         title: String,
         duration_minutes: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
     },
     Update {
         session_id: String,
         title: String,
         duration_minutes: i64,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_optional_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        task_id: Option<Option<String>>,
     },
     Schedule {
         session_id: String,
@@ -72,6 +80,11 @@ pub enum TaskAction {
     Move {
         task_id: String,
         target_cycle_id: String,
+    },
+    PromoteLater {
+        task_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_cycle_id: Option<String>,
     },
     Link {
         task_id: String,
@@ -159,9 +172,54 @@ pub enum SettingAction {
     LogLevel {
         value: String,
     },
+    ShowRelationLines {
+        value: bool,
+    },
+    AutoCarryUnfinished {
+        value: bool,
+    },
+    ShowLaterCount {
+        value: bool,
+    },
     ActiveModel {
         provider_id: String,
         model_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewAnswerProposal {
+    pub id: String,
+    pub status: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewDispositionProposal {
+    pub task_id: String,
+    pub disposition: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CycleReviewAction {
+    Save {
+        cycle_id: String,
+        #[serde(default)]
+        answers: Vec<ReviewAnswerProposal>,
+        #[serde(default)]
+        dispositions: Vec<ReviewDispositionProposal>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TrashAction {
+    Restore {
+        entry_id: String,
     },
 }
 
@@ -188,6 +246,12 @@ fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(d)
 }
 
+fn deserialize_optional_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "change", rename_all = "snake_case")]
 pub enum Action {
@@ -199,6 +263,8 @@ pub enum Action {
     Settings(SettingAction),
     Prioritization(PrioritizationAction),
     DayMove(DayMove),
+    CycleReview(CycleReviewAction),
+    Trash(TrashAction),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,11 +328,15 @@ impl Action {
                 }
                 minutes(*duration_minutes)?;
             }
-            Self::Focus(FocusAction::Schedule { starts_at, .. }) => {
-                if let Some(start) = starts_at {
-                    timestamp(start)?;
-                }
+            Self::Focus(FocusAction::Schedule {
+                starts_at: Some(start),
+                ..
+            }) => {
+                timestamp(start)?;
             }
+            Self::Focus(FocusAction::Schedule {
+                starts_at: None, ..
+            }) => {}
             Self::Reminder(ReminderAction::Create {
                 target_kind,
                 fire_at,
@@ -433,6 +503,69 @@ impl Action {
             {
                 return Err(invalid("cycle_id cannot be empty"));
             }
+            Self::CycleReview(CycleReviewAction::Save {
+                cycle_id,
+                answers,
+                dispositions,
+            }) => {
+                if cycle_id.trim().is_empty() {
+                    return Err(invalid("cycle_id cannot be empty"));
+                }
+                let mut seen_questions = std::collections::HashSet::new();
+                for answer in answers {
+                    if !seen_questions.insert(answer.id.as_str()) {
+                        return Err(AppError::validation(
+                            "duplicate_answer",
+                            format!("question '{}' answered twice", answer.id),
+                        ));
+                    }
+                    if service::reviews::question_text(&answer.id).is_none() {
+                        return Err(AppError::validation(
+                            "unknown_question",
+                            format!("unknown review question id '{}'", answer.id),
+                        ));
+                    }
+                    if answer.status != service::reviews::STATUS_ANSWERED
+                        && answer.status != service::reviews::STATUS_SKIPPED
+                    {
+                        return Err(AppError::validation(
+                            "invalid_answer_status",
+                            "answer status must be 'answered' or 'skipped'",
+                        ));
+                    }
+                    if answer.status == service::reviews::STATUS_ANSWERED
+                        && answer.text.trim().is_empty()
+                    {
+                        return Err(AppError::validation(
+                            "invalid_answer",
+                            "an answered question needs text",
+                        ));
+                    }
+                }
+                let mut seen_tasks = std::collections::HashSet::new();
+                for item in dispositions {
+                    if item.task_id.trim().is_empty() {
+                        return Err(invalid("task_id cannot be empty"));
+                    }
+                    if !seen_tasks.insert(item.task_id.as_str()) {
+                        return Err(invalid("duplicate task_id in dispositions"));
+                    }
+                    if !matches!(
+                        item.disposition.as_str(),
+                        service::reviews::DISPOSITION_CARRY
+                            | service::reviews::DISPOSITION_LATER
+                            | service::reviews::DISPOSITION_DROP
+                    ) {
+                        return Err(AppError::validation(
+                            "invalid_disposition",
+                            format!("unknown disposition '{}'", item.disposition),
+                        ));
+                    }
+                }
+            }
+            Self::Trash(TrashAction::Restore { entry_id }) if entry_id.trim().is_empty() => {
+                return Err(invalid("entry_id cannot be empty"));
+            }
             _ => {}
         }
         Ok(())
@@ -519,7 +652,7 @@ impl Action {
                     m(
                         "cycle.create.parent",
                         json!({
-                            "parent": parent_id.as_deref().map(&cycle).transpose()?.map(Value::String).unwrap_or_else(|| serde_json::to_value(m("cycle.create.no_parent", json!({}))).unwrap()),
+                            "parent": parent_id.as_deref().map(cycle).transpose()?.map(Value::String).unwrap_or_else(|| serde_json::to_value(m("cycle.create.no_parent", json!({}))).unwrap()),
                         }),
                     ),
                 ];
@@ -577,30 +710,44 @@ impl Action {
                 day_cycle_id,
                 title,
                 duration_minutes,
-            }) => Ok((
-                "backend-actions:focus.create".into(),
-                vec![
+                task_id,
+            }) => {
+                let mut details = vec![
                     target("focus.target", cycle(day_cycle_id)?),
                     m(
                         "focus.duration",
                         json!({"title": title, "minutes": duration_minutes}),
                     ),
-                ],
-            )),
+                ];
+                if let Some(tid) = task_id {
+                    details.push(m("focus.task", json!({"task": task(tid)?})));
+                }
+                Ok(("backend-actions:focus.create".into(), details))
+            }
             Self::Focus(FocusAction::Update {
                 session_id,
                 title,
                 duration_minutes,
-            }) => Ok((
-                "backend-actions:focus.update".into(),
-                vec![
+                task_id,
+            }) => {
+                let mut details = vec![
                     target("focus.target", cycle(session_id)?),
                     m(
                         "focus.updated",
                         json!({"title": title, "minutes": duration_minutes}),
                     ),
-                ],
-            )),
+                ];
+                match task_id {
+                    Some(Some(tid)) => {
+                        details.push(m("focus.task", json!({"task": task(tid)?})));
+                    }
+                    Some(None) => {
+                        details.push(m("focus.task.none", json!({})));
+                    }
+                    None => {}
+                }
+                Ok(("backend-actions:focus.update".into(), details))
+            }
             Self::Focus(FocusAction::Schedule {
                 session_id,
                 starts_at,
@@ -645,6 +792,30 @@ impl Action {
                     ),
                 ],
             )),
+            Self::Task(TaskAction::PromoteLater {
+                task_id,
+                target_cycle_id,
+            }) => {
+                let existing = repo::tasks::require(&conn, task_id)?;
+                if existing.cycle_id != crate::domain::cycle::LATER_CYCLE_ID {
+                    return Err(AppError::conflict(
+                        "later_source_required",
+                        "This item is no longer in Later.",
+                    ));
+                }
+                let destination = match target_cycle_id {
+                    Some(cid) => Value::String(cycle(cid)?),
+                    None => serde_json::to_value(m("task.promote_later.auto_target", json!({})))
+                        .unwrap(),
+                };
+                Ok((
+                    "backend-actions:task.promote_later".into(),
+                    vec![
+                        target("task.target", existing.title),
+                        m("task.destination", json!({"target": destination})),
+                    ],
+                ))
+            }
             Self::Task(TaskAction::Link { task_id, parent_id }) => Ok((
                 "backend-actions:task.link".into(),
                 vec![
@@ -652,7 +823,7 @@ impl Action {
                     m(
                         "task.parent",
                         json!({
-                            "parent": parent_id.as_deref().map(&task).transpose()?.map(Value::String).unwrap_or_else(|| serde_json::to_value(m("task.independent", json!({}))).unwrap()),
+                            "parent": parent_id.as_deref().map(task).transpose()?.map(Value::String).unwrap_or_else(|| serde_json::to_value(m("task.independent", json!({}))).unwrap()),
                         }),
                     ),
                 ],
@@ -778,6 +949,61 @@ impl Action {
             )),
             Self::Prioritization(PrioritizationAction::Update { cycle_id, update }) => {
                 describe_prioritization_structured(db, cycle_id, update)
+            }
+            Self::CycleReview(CycleReviewAction::Save {
+                cycle_id,
+                answers,
+                dispositions,
+            }) => {
+                let target_cycle = repo::cycles::require(&conn, cycle_id)?;
+                if target_cycle.cycle_type == crate::domain::cycle::CycleType::Session {
+                    return Err(AppError::validation(
+                        "unsupported_cycle_type",
+                        "Focus blocks do not have cycle reviews",
+                    ));
+                }
+                let mut details = vec![m("review.cycle", json!({"plan": cycle(cycle_id)?}))];
+                for answer in answers {
+                    let question = m(&format!("review.question.{}", answer.id), json!({}));
+                    let status = m(&format!("review.status.{}", answer.status), json!({}));
+                    details.push(m(
+                        "review.answer",
+                        json!({
+                            "question": serde_json::to_value(question).unwrap(),
+                            "status": serde_json::to_value(status).unwrap(),
+                            "text": answer.text,
+                        }),
+                    ));
+                }
+                for item in dispositions {
+                    let outcome = m(&format!("review.outcome.{}", item.disposition), json!({}));
+                    details.push(m(
+                        "review.disposition",
+                        json!({
+                            "task": task(&item.task_id)?,
+                            "outcome": serde_json::to_value(outcome).unwrap(),
+                        }),
+                    ));
+                }
+                Ok(("backend-actions:review.save".into(), details))
+            }
+            Self::Trash(TrashAction::Restore { entry_id }) => {
+                let entry = service::trash::list(db)?
+                    .into_iter()
+                    .find(|item| item.id == *entry_id)
+                    .ok_or_else(|| AppError::not_found("trash entry", entry_id))?;
+                Ok((
+                    "backend-actions:trash.restore".into(),
+                    vec![m(
+                        "trash.entry",
+                        json!({
+                            "title": entry.title,
+                            "origin": entry.origin,
+                            "tasks": entry.task_count,
+                            "cycles": entry.cycle_count,
+                        }),
+                    )],
+                ))
             }
         }
     }
@@ -932,6 +1158,9 @@ pub fn read_settings(db: &Db) -> AppResult<Value> {
         "plan_with_ai": service::settings::get_app_flag(db, "ui.plan-with-ai".into())?.as_deref() != Some("false"),
         "daily_capacity_minutes": service::calendar::get_daily_capacity_minutes(&conn)?,
         "daily_reminder": reminders.daily_plan_time, "quiet_hours": reminders.quiet_hours,
+        "show_relation_lines": settings.show_relation_lines,
+        "auto_carry_unfinished": settings.auto_carry_unfinished,
+        "show_later_count": settings.show_later_count,
         "log_level": repo::settings::get(&conn, repo::settings::KEY_LOG_LEVEL)?.unwrap_or("info".into()) }),
     )
 }
@@ -956,7 +1185,10 @@ pub fn stage(db: &Db, source_cycle_id: &str, action: Action, rationale: &str) ->
     let encoded = serde_json::to_string(&action).map_err(|e| invalid(e.to_string()))?;
     let conn = db.pool().get()?;
     // The same still-pending intent is reused if a model repeats its call.
-    repo::cycles::require(&conn, source_cycle_id)?;
+    // Empty `source_cycle_id` is valid for global actions when no cycle is focused.
+    if !source_cycle_id.is_empty() {
+        repo::cycles::require(&conn, source_cycle_id)?;
+    }
     use rusqlite::OptionalExtension;
     if let Some(id) = conn.query_row("SELECT id FROM agent_actions WHERE source_cycle_id=?1 AND action_json=?2 AND state='pending'", rusqlite::params![source_cycle_id, encoded], |r| r.get::<_,String>(0)).optional().map_err(db_error)? {
         return Ok(json!({"status":"proposed", "action_id":id, "summary":summary, "summary_key":summary_key, "details":details}));
@@ -1095,9 +1327,38 @@ pub fn finish(db: &Db, id: &str, success: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// Removes a staged row when an immediate auto-apply fails domain validation so
+/// a failed tool call never leaves a dangling pending approval behind.
+pub fn discard_staged(db: &Db, id: &str) {
+    if let Ok(conn) = db.pool().get() {
+        let _ = conn.execute(
+            "UPDATE agent_actions SET state='rejected' WHERE id=?1 AND state IN ('pending','applying')",
+            rusqlite::params![id],
+        );
+    }
+}
+
 pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<()> {
     action.validate()?;
+    if let Action::Settings(SettingAction::ActiveModel {
+        provider_id,
+        model_id,
+    }) = action
+    {
+        let _guard = ai.mutations.lock().await;
+        crate::providers::service::activate_model(ai, provider_id, model_id)?;
+        return Ok(());
+    }
+    apply_non_settings(db, action).map(|_| ())
+}
+
+/// Applies any validated non-active-model action directly and returns helpful
+/// created/affected IDs (e.g. `cycle_id`, `session_id`, `task_id`) so multi-step
+/// turns can chain creations without waiting for a redundant approval round-trip.
+pub fn apply_non_settings(db: &Db, action: &Action) -> AppResult<Value> {
+    action.validate()?;
     let now = service::now_ms();
+    let mut meta = serde_json::Map::new();
     match action {
         Action::Cycle(change) => match change {
             CycleAction::Create {
@@ -1110,7 +1371,7 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 ends_on,
                 progress_check,
             } => {
-                service::cycles::create_planning_cycle(
+                let created = service::cycles::create_planning_cycle(
                     db,
                     &service::cycles::CreateCycleArgs {
                         cycle_type: cycle_type.clone(),
@@ -1121,23 +1382,28 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                         starts_on: starts_on.clone(),
                         ends_on: ends_on.clone(),
                         progress_check: progress_check.clone(),
-                        ..Default::default()
                     },
                     crate::domain::calendar::today_local(),
                     now,
                 )?;
+                meta.insert("cycle_id".into(), json!(created.value.id));
+                meta.insert("title".into(), json!(created.value.title));
             }
             CycleAction::Start { cycle_id } => {
                 service::cycles::start_cycle(db, cycle_id, now)?;
+                meta.insert("cycle_id".into(), json!(cycle_id));
             }
             CycleAction::Finish { cycle_id } => {
                 service::cycles::finish_cycle(db, cycle_id, now)?;
+                meta.insert("cycle_id".into(), json!(cycle_id));
             }
             CycleAction::Delete { cycle_id } => {
                 service::cycles::trash_cycle(db, cycle_id)?;
+                meta.insert("cycle_id".into(), json!(cycle_id));
             }
             CycleAction::CopyUncompleted { cycle_id } => {
                 service::cycles::copy_uncompleted_from_previous(db, cycle_id, now)?;
+                meta.insert("cycle_id".into(), json!(cycle_id));
             }
         },
         Action::Focus(change) => match change {
@@ -1145,11 +1411,12 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 day_cycle_id,
                 title,
                 duration_minutes,
+                task_id,
             } => {
-                service::cycles::add_session(
+                let created = service::cycles::add_session(
                     db,
                     &service::cycles::AddSessionArgs {
-                        task_id: None,
+                        task_id: task_id.clone(),
                         day_cycle_id: day_cycle_id.clone(),
                         title: title.clone(),
                         duration_ms: Some(minutes(*duration_minutes)?),
@@ -1157,18 +1424,23 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                     },
                     now,
                 )?;
+                meta.insert("session_id".into(), json!(created.value.id));
+                meta.insert("day_cycle_id".into(), json!(day_cycle_id));
             }
             FocusAction::Update {
                 session_id,
                 title,
                 duration_minutes,
+                task_id,
             } => {
-                service::cycles::update_session(
+                service::cycles::update_session_with_task(
                     db,
                     session_id,
                     title.clone(),
                     Some(minutes(*duration_minutes)?),
+                    task_id.clone(),
                 )?;
+                meta.insert("session_id".into(), json!(session_id));
             }
             FocusAction::Schedule {
                 session_id,
@@ -1180,12 +1452,14 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                     starts_at.as_deref().map(timestamp).transpose()?,
                     None,
                 )?;
+                meta.insert("session_id".into(), json!(session_id));
             }
             FocusAction::Reorder {
                 day_cycle_id,
                 session_ids,
             } => {
                 service::cycles::reorder_sessions(db, day_cycle_id, session_ids)?;
+                meta.insert("day_cycle_id".into(), json!(day_cycle_id));
             }
         },
         Action::Task(change) => match change {
@@ -1194,15 +1468,34 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 target_cycle_id,
             } => {
                 require_no_task_preview(db, task_id)?;
-                service::tasks::move_task(db, task_id, target_cycle_id, None)?;
+                let moved = service::tasks::move_task(db, task_id, target_cycle_id, None)?;
+                meta.insert("task_id".into(), json!(moved.value.id));
+                meta.insert("cycle_id".into(), json!(moved.value.cycle_id));
+            }
+            TaskAction::PromoteLater {
+                task_id,
+                target_cycle_id,
+            } => {
+                require_no_task_preview(db, task_id)?;
+                let promoted = service::tasks::promote_later_task(
+                    db,
+                    task_id,
+                    target_cycle_id.as_deref(),
+                    crate::domain::calendar::today_local(),
+                    now,
+                )?;
+                meta.insert("task_id".into(), json!(promoted.value.id));
+                meta.insert("cycle_id".into(), json!(promoted.value.cycle_id));
             }
             TaskAction::Link { task_id, parent_id } => {
                 require_no_task_preview(db, task_id)?;
                 service::tasks::set_task_parent_link(db, task_id, parent_id.as_deref())?;
+                meta.insert("task_id".into(), json!(task_id));
             }
             TaskAction::Color { task_id, color } => {
                 require_no_task_preview(db, task_id)?;
                 service::tasks::set_task_root_color(db, task_id, color.as_deref())?;
+                meta.insert("task_id".into(), json!(task_id));
             }
             TaskAction::Reorder {
                 cycle_id,
@@ -1213,6 +1506,7 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                     require_no_task_preview(db, id)?;
                 }
                 service::tasks::reorder_tasks(db, cycle_id, parent_id.as_deref(), task_ids)?;
+                meta.insert("cycle_id".into(), json!(cycle_id));
             }
         },
         Action::DayMove(change) => {
@@ -1228,6 +1522,7 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 strategy,
                 now,
             )?;
+            meta.insert("cycle_id".into(), json!(change.cycle_id));
         }
         Action::Reminder(change) => match change {
             ReminderAction::Create {
@@ -1236,7 +1531,7 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 fire_at,
                 respect_quiet_hours,
             } => {
-                service::reminders::set_reminder(
+                let created = service::reminders::set_reminder(
                     db,
                     &service::reminders::SetReminderArgs {
                         target_kind: target_kind.clone(),
@@ -1246,6 +1541,7 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                     },
                     now,
                 )?;
+                meta.insert("reminder_id".into(), json!(created.id));
             }
             ReminderAction::Update {
                 reminder_id,
@@ -1260,9 +1556,11 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                         quiet_ok: Some(*respect_quiet_hours),
                     },
                 )?;
+                meta.insert("reminder_id".into(), json!(reminder_id));
             }
             ReminderAction::Delete { reminder_id } => {
-                service::reminders::delete_reminder(db, reminder_id)?
+                service::reminders::delete_reminder(db, reminder_id)?;
+                meta.insert("reminder_id".into(), json!(reminder_id));
             }
         },
         Action::Repeat(change) => match change {
@@ -1314,6 +1612,15 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
             SettingAction::LogLevel { value } => {
                 service::settings::set_log_level(db, value.clone())?
             }
+            SettingAction::ShowRelationLines { value } => {
+                service::settings::set_show_relation_lines(db, *value)?
+            }
+            SettingAction::AutoCarryUnfinished { value } => {
+                service::settings::set_auto_carry_unfinished(db, *value)?
+            }
+            SettingAction::ShowLaterCount { value } => {
+                service::settings::set_show_later_count(db, *value)?
+            }
             SettingAction::DailyReminder { value } => {
                 let existing = service::reminders::get_settings(db)?;
                 service::reminders::set_settings(db, existing.quiet_hours, value.clone())?;
@@ -1328,12 +1635,11 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
                 });
                 service::reminders::set_settings(db, quiet, existing.daily_plan_time)?;
             }
-            SettingAction::ActiveModel {
-                provider_id,
-                model_id,
-            } => {
-                let _guard = ai.mutations.lock().await;
-                crate::providers::service::activate_model(ai, provider_id, model_id)?;
+            SettingAction::ActiveModel { .. } => {
+                return Err(AppError::validation(
+                    "confirmation_required",
+                    "Changing the active model requires explicit confirmation.",
+                ));
             }
         },
         Action::Prioritization(PrioritizationAction::Update { cycle_id, update }) => {
@@ -1344,9 +1650,45 @@ pub async fn apply(db: &Db, ai: &AiSettingsState, action: &Action) -> AppResult<
             let existing = prioritization::load_for_cycle(&conn, cycle_id)?.unwrap_or_default();
             let merged = prioritization::merge(&existing, update, &candidates)?;
             prioritization::store_for_cycle(&conn, cycle_id, &merged)?;
+            meta.insert("cycle_id".into(), json!(cycle_id));
+        }
+        Action::CycleReview(CycleReviewAction::Save {
+            cycle_id,
+            answers,
+            dispositions,
+        }) => {
+            let review_answers = answers
+                .iter()
+                .map(|item| service::reviews::ReviewAnswerInput {
+                    id: item.id.clone(),
+                    status: item.status.clone(),
+                    text: item.text.clone(),
+                })
+                .collect();
+            service::reviews::save_cycle_review(
+                db,
+                &service::reviews::SaveReviewArgs {
+                    cycle_id: cycle_id.clone(),
+                    answers: review_answers,
+                },
+                now,
+            )?;
+            for item in dispositions {
+                service::reviews::apply_review_disposition(
+                    db,
+                    cycle_id,
+                    &item.task_id,
+                    &item.disposition,
+                    now,
+                )?;
+            }
+            meta.insert("cycle_id".into(), json!(cycle_id));
+        }
+        Action::Trash(TrashAction::Restore { entry_id }) => {
+            service::trash::restore(db, entry_id)?;
         }
     }
-    Ok(())
+    Ok(Value::Object(meta))
 }
 fn require_no_task_preview(db: &Db, task_id: &str) -> AppResult<()> {
     if repo::tasks::require(&*db.pool().get()?, task_id)?
@@ -1361,11 +1703,29 @@ fn require_no_task_preview(db: &Db, task_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn resolve_task_preview(
     db: &Db,
     task_id: &str,
     approve: bool,
 ) -> AppResult<service::Mutation<()>> {
+    resolve_task_preview_inner(db, task_id, approve, true).map(|(mutation, _, _)| mutation)
+}
+
+pub fn resolve_task_preview_with_receipt(
+    db: &Db,
+    task_id: &str,
+    approve: bool,
+) -> AppResult<(service::Mutation<()>, String, Value)> {
+    resolve_task_preview_inner(db, task_id, approve, false)
+}
+
+fn resolve_task_preview_inner(
+    db: &Db,
+    task_id: &str,
+    approve: bool,
+    record_legacy_decision: bool,
+) -> AppResult<(service::Mutation<()>, String, Value)> {
     let locale = crate::i18n::for_db(db)?;
     let mut conn = db.pool().get()?;
     let tx = conn
@@ -1417,10 +1777,21 @@ pub fn resolve_task_preview(
         ),
     );
     let text = format!("{} {}", text, crate::i18n::render_message(locale, &details[1]));
-    crate::ai::agent::turn::record_decision(
-        &tx,
-        json!({"text":text,"result":{"summary_key":summary_key,"details":details,"decision":if approve {"applied"} else {"rejected"},"operation":"task_preview"},"target_kind":"task","target_id":task_id,"decision":if approve {"applied"} else {"rejected"}}),
-    )?;
+    let receipt_payload = json!({
+        "text": text,
+        "result": {
+            "summary_key": summary_key,
+            "details": details,
+            "decision": if approve { "applied" } else { "rejected" },
+            "operation": "task_preview"
+        },
+        "target_kind": "task",
+        "target_id": task_id,
+        "decision": if approve { "applied" } else { "rejected" }
+    });
+    if record_legacy_decision {
+        crate::ai::agent::turn::record_decision(&tx, receipt_payload.clone())?;
+    }
     let mut mutation = service::Mutation::new(())
         .touching_tasks(task.cycle_id.clone())
         .touching_proposals(task.cycle_id);
@@ -1430,7 +1801,7 @@ pub fn resolve_task_preview(
         service::proposals::undo_one(&tx, task_id)?;
     }
     tx.commit().map_err(|e| AppError::Db(e.to_string()))?;
-    Ok(mutation)
+    Ok((mutation, text, receipt_payload))
 }
 
 #[cfg(test)]
@@ -1809,6 +2180,7 @@ mod tests {
                 day_cycle_id: day.clone(),
                 title: "Write".into(),
                 duration_minutes: 25,
+                task_id: None,
             }),
         )
         .await;
@@ -1874,7 +2246,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            repo::repeats::list_active(&*db.pool().get().unwrap())
+            repo::repeats::list_active(&db.pool().get().unwrap())
                 .unwrap()
                 .len(),
             1
@@ -1958,7 +2330,7 @@ mod tests {
         )
         .unwrap()
         .value;
-        let week = repo::cycles::require(&*db.pool().get().unwrap(), &day)
+        let week = repo::cycles::require(&db.pool().get().unwrap(), &day)
             .unwrap()
             .parent_id
             .unwrap();
@@ -2061,5 +2433,156 @@ mod tests {
         assert!(claim(&db, &day, id, true).is_err());
         claim(&db, &day, id, false).unwrap(); // GUI acknowledgement after inspecting an interrupted write.
         assert!(list(&db, &day).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_source_cycle_id_allows_global_actions_and_new_capabilities() {
+        let (_dir, db, ai, day) = setup();
+        // Global settings action staged without a focused cycle
+        let staged = stage(
+            &db,
+            "",
+            Action::Settings(SettingAction::AutoCarryUnfinished { value: true }),
+            "Enable auto carry globally",
+        )
+        .unwrap();
+        let id = staged["action_id"].as_str().unwrap();
+        assert_eq!(list_all(&db).unwrap().len(), 1);
+        let item = claim(&db, "", id, true).unwrap();
+        apply(&db, &ai, &item.action).await.unwrap();
+        finish(&db, id, true).unwrap();
+        assert_eq!(read_settings(&db).unwrap()["auto_carry_unfinished"], true);
+
+        // Toggle show_relation_lines and show_later_count
+        approve(
+            &db,
+            &ai,
+            "",
+            Action::Settings(SettingAction::ShowRelationLines { value: false }),
+        )
+        .await;
+        approve(
+            &db,
+            &ai,
+            "",
+            Action::Settings(SettingAction::ShowLaterCount { value: false }),
+        )
+        .await;
+        let settings = read_settings(&db).unwrap();
+        assert_eq!(settings["show_relation_lines"], false);
+        assert_eq!(settings["show_later_count"], false);
+
+        // Focus block linked to a day task, then unlinked via explicit null
+        let day_task = service::tasks::add_task(
+            &db,
+            &service::tasks::AddTaskArgs {
+                cycle_id: day.clone(),
+                title: "Deep draft".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .value;
+        approve(
+            &db,
+            &ai,
+            &day,
+            Action::Focus(FocusAction::Create {
+                day_cycle_id: day.clone(),
+                title: "Draft block".into(),
+                duration_minutes: 30,
+                task_id: Some(day_task.id.clone()),
+            }),
+        )
+        .await;
+        let session = service::cycles::list_sessions(&db, &day).unwrap().remove(0);
+        assert_eq!(session.task_id.as_deref(), Some(day_task.id.as_str()));
+        // Update preserving task_id when omitted (None)
+        approve(
+            &db,
+            &ai,
+            &day,
+            Action::Focus(FocusAction::Update {
+                session_id: session.id.clone(),
+                title: "Draft block v2".into(),
+                duration_minutes: 40,
+                task_id: None,
+            }),
+        )
+        .await;
+        assert_eq!(
+            repo::cycles::require(&db.pool().get().unwrap(), &session.id)
+                .unwrap()
+                .task_id
+                .as_deref(),
+            Some(day_task.id.as_str())
+        );
+        // Update unlinking task_id via Some(None)
+        approve(
+            &db,
+            &ai,
+            &day,
+            Action::Focus(FocusAction::Update {
+                session_id: session.id.clone(),
+                title: "Draft block v3".into(),
+                duration_minutes: 45,
+                task_id: Some(None),
+            }),
+        )
+        .await;
+        assert_eq!(
+            repo::cycles::require(&db.pool().get().unwrap(), &session.id)
+                .unwrap()
+                .task_id,
+            None
+        );
+
+        // Cycle review action saves answers and applies dispositions
+        approve(
+            &db,
+            &ai,
+            &day,
+            Action::CycleReview(CycleReviewAction::Save {
+                cycle_id: day.clone(),
+                answers: vec![ReviewAnswerProposal {
+                    id: "what_went_well".into(),
+                    status: "answered".into(),
+                    text: "Finished deep work".into(),
+                }],
+                dispositions: vec![ReviewDispositionProposal {
+                    task_id: day_task.id.clone(),
+                    disposition: "drop".into(),
+                }],
+            }),
+        )
+        .await;
+        let saved = service::reviews::get_cycle_review(&db, &day)
+            .unwrap()
+            .expect("review saved");
+        assert_eq!(saved.answers.len(), 1);
+        assert_eq!(saved.dispositions.len(), 1);
+        assert_eq!(saved.dispositions[0].disposition, "drop");
+
+        // Trash restore action recovers deleted task
+        service::tasks::trash_task(&db, &day_task.id).unwrap();
+        let trashed = service::trash::list(&db).unwrap();
+        assert_eq!(trashed.len(), 1);
+        approve(
+            &db,
+            &ai,
+            "",
+            Action::Trash(TrashAction::Restore {
+                entry_id: trashed[0].id.clone(),
+            }),
+        )
+        .await;
+        assert!(service::trash::list(&db).unwrap().is_empty());
+        assert_eq!(
+            repo::tasks::require(&db.pool().get().unwrap(), &day_task.id)
+                .unwrap()
+                .title,
+            "Deep draft"
+        );
     }
 }

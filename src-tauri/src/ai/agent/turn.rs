@@ -503,7 +503,7 @@ async fn drive_turn(
     }];
     let mut skill = current_skill;
     let mut activated: Option<AgentSkill> = None;
-    let mut reply = String::new();
+    let reply;
     let mut rounds = 0usize;
 
     loop {
@@ -680,7 +680,6 @@ pub fn run_app_tool(
 mod tests {
     use super::*;
     use crate::ai::llm::{FakeProvider, FakeTurn};
-    use std::cell::RefCell;
     use std::sync::Mutex;
 
     #[test]
@@ -868,6 +867,8 @@ mod tests {
                 input_types: vec![InputType::Text],
                 output_types: vec![OutputType::Text],
                 supports_tools: true,
+                api_format: None,
+                base_url: None,
             },
             api_key: None,
             extra_headers: vec![],
@@ -885,13 +886,6 @@ mod tests {
                 connection_verified_at: None,
             },
         }
-    }
-
-    /// Scripted provider that records the requests it received.
-    struct ScriptedProvider {
-        turns: Mutex<std::vec::IntoIter<FakeTurn>>,
-        #[allow(dead_code)]
-        seen: RefCell<Vec<AgentRequest>>,
     }
 
     // FakeProvider covers the scripted path; the loop tests only need it.
@@ -1501,10 +1495,6 @@ mod tests {
     async fn second_turn_sees_the_first_turn_in_history() {
         let (db, _dir) = db();
         let cycle = month_cycle(&db);
-        let provider: Arc<dyn LlmProvider> = Arc::new(FakeProvider::with_script(vec![
-            FakeTurn::Text("first".into()),
-            FakeTurn::Text("second".into()),
-        ]));
         run_turn(
             &db,
             Arc::new(FakeProvider::with_script(vec![FakeTurn::Text(

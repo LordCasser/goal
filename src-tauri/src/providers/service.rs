@@ -117,6 +117,8 @@ mod tests {
                 input_types: vec![crate::providers::config::InputType::Text],
                 output_types: vec![crate::providers::config::OutputType::Text],
                 supports_tools: true,
+                api_format: None,
+                base_url: None,
             }],
             created_at: 0,
             archived: false,

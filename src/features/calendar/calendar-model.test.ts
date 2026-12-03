@@ -46,10 +46,14 @@ describe("grid bounds", () => {
     expect(monthBounds("2026-12-31")).toEqual({ start: "2026-12-01", end: "2026-12-31" });
   });
 
-  it("weekBounds is Monday-anchored and spans 7 days", () => {
-    // 2026-09-16 is a Wednesday; the week runs Mon 09-14 … Sun 09-20.
+  it("weekBounds aligns to weekStartDay (Monday=1 .. Sunday=7) and spans 7 days", () => {
+    // 2026-09-16 is a Wednesday; default Monday start runs Mon 09-14 … Sun 09-20.
     expect(weekBounds("2026-09-16")).toEqual({ start: "2026-09-14", end: "2026-09-20" });
     expect(weekBounds("2026-09-14")).toEqual(weekBounds("2026-09-20"));
+    // Sunday start (weekStartDay = 7) runs Sun 09-13 … Sat 09-19.
+    expect(weekBounds("2026-09-16", 7)).toEqual({ start: "2026-09-13", end: "2026-09-19" });
+    expect(weekBounds("2026-09-13", 7)).toEqual({ start: "2026-09-13", end: "2026-09-19" });
+    expect(weekBounds("2026-09-19", 7)).toEqual({ start: "2026-09-13", end: "2026-09-19" });
   });
 
   it("addMonthsISO clamps overflow days and walks backwards", () => {

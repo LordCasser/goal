@@ -71,12 +71,13 @@ export function monthBounds(anchorISO: string): { start: string; end: string } {
   return { start: isoOfUTC(first), end: addDaysISO(isoOfUTC(nextFirst), -1) };
 }
 
-/** 锚点日期所在的整周（周一为始，与后端默认 week_start_day=1 一致）。 */
-export function weekBounds(anchorISO: string): { start: string; end: string } {
+/** 锚点日期所在的整周，按 weekStartDay（1=周一 … 7=周日）对齐，与后端 align_range_to_weeks 一致。 */
+export function weekBounds(anchorISO: string, weekStartDay = 1): { start: string; end: string } {
   const epochDay = parseISODay(anchorISO);
   if (epochDay === null) return { start: anchorISO, end: anchorISO };
-  const weekday = new Date(epochDay * MS_PER_DAY).getUTCDay(); // 0=Sun … 6=Sat
-  const back = (weekday + 6) % 7;
+  const normalizedStart = (((Math.trunc(weekStartDay) - 1) % 7) + 7) % 7; // 0=Mon … 6=Sun
+  const weekday = (new Date(epochDay * MS_PER_DAY).getUTCDay() + 6) % 7; // 0=Mon … 6=Sun
+  const back = (weekday - normalizedStart + 7) % 7;
   const start = addDaysISO(anchorISO, -back);
   return { start, end: addDaysISO(start, 6) };
 }

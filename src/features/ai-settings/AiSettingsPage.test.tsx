@@ -11,7 +11,7 @@
  * 实现，走真实的失效重取路径。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { applyLocale } from "../../lib/i18n";
 
@@ -368,17 +368,17 @@ it("keeps keyboard focus in the header editor when deleting rows", async () => {
   const removeMiddle = await screen.findByRole("button", { name: "移除 Header x-middle" });
   const lastName = screen.getByDisplayValue("x-last");
   const firstName = screen.getByDisplayValue("x-first");
-  removeMiddle.focus();
+  act(() => removeMiddle.focus());
   fireEvent.click(removeMiddle);
   expect(document.activeElement).toBe(lastName);
 
   const removeLast = screen.getByRole("button", { name: "移除 Header x-last" });
-  removeLast.focus();
+  act(() => removeLast.focus());
   fireEvent.click(removeLast);
   expect(document.activeElement).toBe(firstName);
 
   const removeFirst = screen.getByRole("button", { name: "移除 Header x-first" });
-  removeFirst.focus();
+  act(() => removeFirst.focus());
   fireEvent.click(removeFirst);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加请求 Header" }));
   expect(mocks.saveProvider).not.toHaveBeenCalled();
@@ -486,13 +486,19 @@ it("saves the selected connection mode and drops an old proxy URL for direct mod
 });
 
 it("translates connection settings when the application language changes", async () => {
-  applyLocale("en");
+  await act(async () => {
+    applyLocale("en");
+    await Promise.resolve();
+  });
   mocks.getAiSettings.mockResolvedValue({ ...oneSummary, active_provider: proxyProvider, providers: [proxyProvider] });
   renderPage();
   expect(await screen.findByRole("button", { name: "Advanced connection settings" })).toBeTruthy();
   expect(screen.getByLabelText("Proxy URL")).toBeTruthy();
 
-  applyLocale("zh-CN");
+  await act(async () => {
+    applyLocale("zh-CN");
+    await Promise.resolve();
+  });
   expect(await screen.findByRole("button", { name: "高级连接设置" })).toBeTruthy();
   expect(screen.getByLabelText("代理地址")).toBeTruthy();
 });
@@ -507,4 +513,93 @@ it("saves a configurable Coach expiry and rejects invalid minutes", async () => 
   fireEvent.change(input, { target: { value: "30" } });
   fireEvent.click(screen.getByRole("button", { name: "保存时长" }));
   await waitFor(() => expect(mocks.setAppFlag).toHaveBeenCalledWith("ai.context-idle-minutes", "30"));
+});
+
+it("adds a model with optional v0.14.0 per-model API format and base URL overrides", async () => {
+  mocks.getAiSettings.mockResolvedValue(oneSummary);
+  mocks.saveProvider.mockImplementation(async (cfg) => cfg);
+  renderPage();
+
+  fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
+  fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "claude-sonnet-4" } });
+  fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "200000" } });
+  fireEvent.change(screen.getByLabelText("最大输出 Token"), { target: { value: "8192" } });
+  fireEvent.click(screen.getByLabelText("API 格式覆写（可选）"));
+  fireEvent.click(await screen.findByRole("option", { name: "Anthropic Messages" }));
+  fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
+    target: { value: "https://router.example/anthropic" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(await screen.findByText(/Anthropic Messages/)).toBeTruthy();
+  expect(screen.getByText(/https:\/\/router\.example\/anthropic/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "测试并保存" }));
+  await waitFor(() =>
+    expect(mocks.saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: expect.arrayContaining([
+          expect.objectContaining({
+            model_id: "claude-sonnet-4",
+            api_format: "anthropic_messages",
+            base_url: "https://router.example/anthropic",
+          }),
+        ]),
+      }),
+      null,
+      {},
+    ),
+  );
+});
+
+it("edits an existing model in place and prevents duplicate model IDs or query-string URLs", async () => {
+  mocks.getAiSettings.mockResolvedValue(oneSummary);
+  mocks.saveProvider.mockImplementation(async (cfg) => cfg);
+  renderPage();
+
+  // Adding a duplicate model ID is rejected inline.
+  fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
+  fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "llama3" } });
+  fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "8192" } });
+  fireEvent.change(screen.getByLabelText("最大输出 Token"), { target: { value: "2048" } });
+  expect(screen.getByText("该供应商中已存在相同模型 ID。")).toBeTruthy();
+  expect(asButton(screen.getByRole("button", { name: "保存" })).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+  // Editing an existing model pre-populates fields and updates it in place.
+  fireEvent.click(screen.getByRole("button", { name: "编辑模型 llama3" }));
+  expect(asInput(screen.getByLabelText("模型 ID")).value).toBe("llama3");
+  expect(asInput(screen.getByLabelText("上下文窗口")).value).toBe("8192");
+
+  // Query-string base URL override is rejected before saving.
+  fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
+    target: { value: "https://router.example/v1?api-version=2025" },
+  });
+  expect(asButton(screen.getByRole("button", { name: "保存" })).disabled).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
+    target: { value: "https://router.example/v2" },
+  });
+  fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "32768" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(await screen.findByText(/32,768/)).toBeTruthy();
+  expect(screen.getByText(/https:\/\/router\.example\/v2/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "测试并保存" }));
+  await waitFor(() =>
+    expect(mocks.saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: [
+          expect.objectContaining({
+            model_id: "llama3",
+            context_window: 32768,
+            base_url: "https://router.example/v2",
+          }),
+        ],
+      }),
+      null,
+      {},
+    ),
+  );
 });

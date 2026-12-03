@@ -483,7 +483,7 @@ mod tests {
         let parsed: Vec<Subtask> = serde_json::from_str(flat).expect("flat form parses");
         assert_eq!(parsed.len(), 2);
         assert!(parsed[0].children.is_empty());
-        assert_eq!(parsed[1].completed, true);
+        assert!(parsed[1].completed);
     }
 
     #[test]
