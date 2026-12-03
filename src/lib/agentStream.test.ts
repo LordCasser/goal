@@ -235,4 +235,73 @@ describe("agentStream store", () => {
     expect(getAgentStreamSnapshot().isStreaming).toBe(false);
     expect(getAgentStreamSnapshot().awaitingHydration).toBe(true);
   });
+
+  it("surfaces Solaris v0.16 invalid-stream diagnostics even when error.message mirrors code", () => {
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t10" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t10",
+      code: "invalid-stream",
+      error: {
+        code: "invalid-stream",
+        message: "invalid-stream",
+        details: { reason: "invalid-delta" },
+      },
+      details: { reason: "invalid-delta" },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe("invalid-stream (invalid-delta)");
+
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t11" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t11",
+      code: "invalid-stream",
+      error: {
+        code: "invalid-stream",
+        message: "invalid-stream",
+        details: { status: 200, code: "bad_json" },
+      },
+      details: { status: 200, code: "bad_json" },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe("invalid-stream (HTTP 200, bad_json)");
+
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t12" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t12",
+      code: "transport",
+      error: {
+        code: "transport",
+        message: "transport",
+        details: { transport: { source: "http-response-5xx", status: 503 } },
+      },
+      details: { transport: { source: "http-response-5xx", status: 503 } },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe("transport (http-response-5xx, HTTP 503)");
+
+    // Distinct prose error messages remain prioritized over code-only formatting.
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t13" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t13",
+      code: "custom-error",
+      error: { code: "custom-error", message: "Readable failure detail" },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe("Readable failure detail");
+
+    // Legacy v0.15 bare invalid-stream without details still formats cleanly.
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t14" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t14",
+      code: "invalid-stream",
+      error: { code: "invalid-stream", message: "invalid-stream" },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe("invalid-stream");
+  });
 });

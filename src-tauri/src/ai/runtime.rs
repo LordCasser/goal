@@ -1,14 +1,15 @@
-//! Solaris Agent Rust SDK (`v0.15.0`) runtime integration for Goal's Coach.
+//! Solaris Agent Rust SDK (`v0.16.0`) runtime integration for Goal's Coach.
 //!
 //! Responsibilities:
 //! - Owns a single in-process [`solaris_agent::AgentServer`] backed by per-session
 //!   JSONL journals under `<data_dir>/agent-sessions`.
 //! - Binds a live [`solaris_agent::SkillLoader`] over `~/.goal/skills` with full
 //!   compatibility for legacy user-edited `SKILL.md` files lacking YAML frontmatter.
-//! - Uses `v0.15.0` (`tool-conversations@0.12.0` / `conversation-runtime@0.8.0` /
-//!   `model-catalog@0.7.0`) 256 KiB historical tool-call argument integrity,
-//!   non-destructive Anthropic `tool_use.input` replay, and 10% context-aware
-//!   dynamic tool output limits via [`solaris_agent::ContextOptions`].
+//! - Uses `v0.16.0` (`model-catalog@0.8.0` / `session-service@0.14.0`) decoupled
+//!   tolerant SSE streaming across all three protocols (`chat-completions`,
+//!   `openai-responses`, `anthropic-messages`) and closed 16-reason `invalid-stream`
+//!   structured diagnostics alongside `v0.15.0` 256 KiB tool-call argument integrity
+//!   and 10% context-aware dynamic tool output limits via [`solaris_agent::ContextOptions`].
 //! - Maps multi-protocol providers via `v0.14.0` (`model-catalog@0.6.0`) per-model
 //!   transport overrides (`type` / `auth` / `baseUrl`) under one logical provider ID.
 //! - Routes live model traffic through `v0.13.0` [`solaris_agent::DefaultProtocol`]
@@ -2732,23 +2733,28 @@ fn format_turn_error(turn: &Value) -> Option<String> {
     if turn["status"].as_str() != Some("failed") {
         return None;
     }
-    if let Some(msg) = turn["error"]["message"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some(msg.to_owned());
-    }
     let code = turn["code"]
         .as_str()
         .or_else(|| turn["error"]["code"].as_str())
         .unwrap_or("unknown");
+    if let Some(msg) = turn["error"]["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != code)
+    {
+        return Some(msg.to_owned());
+    }
     let details = turn
         .get("details")
         .filter(|v| v.is_object())
         .or_else(|| turn["error"].get("details").filter(|v| v.is_object()));
     if let Some(d) = details {
         let mut parts = Vec::new();
-        if let Some(src) = d.pointer("/transport/source").and_then(Value::as_str) {
+        if let Some(src) = d
+            .pointer("/transport/source")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(src.to_owned());
         }
         if let Some(status) = d
@@ -2758,7 +2764,25 @@ fn format_turn_error(turn: &Value) -> Option<String> {
         {
             parts.push(format!("HTTP {status}"));
         }
-        if let Some(upstream_type) = d.pointer("/upstream/type").and_then(Value::as_str) {
+        if let Some(detail_code) = d
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(detail_code.to_owned());
+        }
+        if let Some(reason) = d
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(reason.to_owned());
+        }
+        if let Some(upstream_type) = d
+            .pointer("/upstream/type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(upstream_type.to_owned());
         }
         if !parts.is_empty() {
@@ -3804,6 +3828,68 @@ mod tests {
             .as_deref(),
             Some("model-error (overloaded_error)")
         );
+        // Solaris v0.16.0 sets `error.message == code` (`"invalid-stream"`); formatting must
+        // not short-circuit on matching code text and hide structured diagnostics.
+        assert_eq!(
+            format_turn_error(&json!({
+                "status": "failed",
+                "code": "invalid-stream",
+                "error": {
+                    "code": "invalid-stream",
+                    "message": "invalid-stream",
+                    "details": { "reason": "invalid-delta" }
+                },
+                "details": { "reason": "invalid-delta" }
+            }))
+            .as_deref(),
+            Some("invalid-stream (invalid-delta)")
+        );
+        assert_eq!(
+            format_turn_error(&json!({
+                "status": "failed",
+                "code": "invalid-stream",
+                "error": {
+                    "code": "invalid-stream",
+                    "message": "invalid-stream",
+                    "details": { "status": 200, "code": "bad_json" }
+                },
+                "details": { "status": 200, "code": "bad_json" }
+            }))
+            .as_deref(),
+            Some("invalid-stream (HTTP 200, bad_json)")
+        );
+        assert_eq!(
+            format_turn_error(&json!({
+                "status": "failed",
+                "code": "transport",
+                "error": {
+                    "code": "transport",
+                    "message": "transport",
+                    "details": { "transport": { "source": "http-response-5xx", "status": 503 } }
+                },
+                "details": { "transport": { "source": "http-response-5xx", "status": 503 } }
+            }))
+            .as_deref(),
+            Some("transport (http-response-5xx, HTTP 503)")
+        );
+        assert_eq!(
+            format_turn_error(&json!({
+                "status": "failed",
+                "code": "invalid-stream",
+                "error": { "code": "invalid-stream", "message": "invalid-stream" }
+            }))
+            .as_deref(),
+            Some("invalid-stream")
+        );
+        assert_eq!(
+            format_turn_error(&json!({
+                "status": "failed",
+                "code": "custom-error",
+                "error": { "code": "custom-error", "message": "Readable failure detail" }
+            }))
+            .as_deref(),
+            Some("Readable failure detail")
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4490,5 +4576,212 @@ mod tests {
             .find(|m| m.payload["kind"].as_str() == Some("model_text"))
             .expect("turn 4 reply persisted");
         assert_eq!(last_model.payload["text"].as_str(), Some("收到，已直接执行。"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn solaris_v016_tolerant_chat_completions_sse_and_structured_invalid_stream_diagnostics() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let scripted: Arc<Mutex<VecDeque<(String, String)>>> = Arc::new(Mutex::new(VecDeque::from([
+            // Turn 1 Step 1: tolerant third-party Chat Completions SSE
+            // (`tool_calls: null`, `function_call: null`, nullable tool continuation fields,
+            // `type: ""`, `choices: null` usage frame, omitted `[DONE]` clean EOF).
+            (
+                "text/event-stream; charset=utf-8".to_owned(),
+                concat!(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":null,\"function_call\":null},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_v16\",\"type\":\"function\",\"function\":{\"name\":\"list_cycles\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":null,\"type\":\"\",\"function\":{\"name\":null,\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":null,\"function_call\":null},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                    "data: {\"choices\":null,\"usage\":{\"prompt_tokens\":24,\"completion_tokens\":6}}\n\n",
+                )
+                .to_owned(),
+            ),
+            // Turn 1 Step 2: text reply with `tool_calls: null` + trailing empty choice after `finish_reason`.
+            (
+                "text/event-stream".to_owned(),
+                concat!(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"已同步 v0.16.0 流式协议。\",\"tool_calls\":null,\"function_call\":null},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":9}}\n\n",
+                    "data: [DONE]\n\n",
+                )
+                .to_owned(),
+            ),
+            // Turn 2: genuinely malformed SSE delta -> `invalid-stream (invalid-delta)`.
+            (
+                "text/event-stream".to_owned(),
+                "data: {\"choices\":[{\"index\":0,\"delta\":\"bad\",\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    .to_owned(),
+            ),
+            // Turn 3: HTTP 200 non-SSE JSON -> `invalid-stream (HTTP 200, gateway_err)`.
+            (
+                "application/json".to_owned(),
+                "{\"code\":\"gateway_err\",\"message\":\"non sse\"}".to_owned(),
+            ),
+        ])));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queue_for_server = Arc::clone(&scripted);
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let next_resp = queue_for_server.lock().unwrap().pop_front();
+                let Some((content_type, body)) = next_resp else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req_buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut expected_total: Option<usize> = None;
+                    while let Ok(n) = socket.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(hdr_end) =
+                                req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let headers_str = String::from_utf8_lossy(&req_buf[..hdr_end]);
+                                let content_len = headers_str
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        k.trim()
+                                            .eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(hdr_end + 4 + content_len);
+                            }
+                        }
+                        if expected_total.is_some_and(|need| req_buf.len() >= need) {
+                            break;
+                        }
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_at(&dir.path().join("test.db")).unwrap();
+        let store = ProviderStore::load(dir.path()).unwrap();
+        let credentials = Credentials::with_test_headers();
+        let provider = store
+            .add(ProviderConfig {
+                id: String::new(),
+                name: "Compat Gateway".into(),
+                base_url: format!("http://{addr}/v1"),
+                api_format: ApiFormat::OpenaiChatCompletions,
+                connection: Default::default(),
+                extra_headers: vec![],
+                models: vec![ModelConfig {
+                    model_id: "compat-model".into(),
+                    context_window: 32_768,
+                    max_output_tokens: 4_096,
+                    input_types: vec![InputType::Text],
+                    output_types: vec![crate::providers::config::OutputType::Text],
+                    supports_tools: true,
+                    api_format: None,
+                    base_url: None,
+                }],
+                created_at: 0,
+                archived: false,
+                connection_verified_at: Some(1_700_000_000_000),
+            })
+            .unwrap();
+        store
+            .set_active_model(&provider.id, "compat-model")
+            .unwrap();
+
+        let sink = RecordingSink::new();
+        // `protocol: None` exercises the real `GoalConnectionProtocol` -> Solaris `v0.16.0` `DefaultProtocol`.
+        let runtime = GoalAgentRuntime::new(
+            db,
+            store,
+            credentials,
+            dir.path().join("agent-sessions"),
+            None,
+            Arc::clone(&sink) as Arc<dyn RuntimeEventSink>,
+            None,
+        )
+        .unwrap();
+
+        // Turn 1: succeeds end-to-end across nullable/omitted-[DONE] frames and tool call shards.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "列出当前周期",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view1 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(view1.last_error, None);
+        assert!(view1.messages.iter().any(|m| {
+            m.message_type == "model_text"
+                && m.payload["text"].as_str() == Some("已同步 v0.16.0 流式协议。")
+        }));
+
+        // Turn 2: malformed SSE delta surfaces structured `invalid-stream (invalid-delta)`.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "触发畸形帧",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view2 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            view2.last_error.as_deref(),
+            Some("invalid-stream (invalid-delta)")
+        );
+        assert!(sink.events().iter().any(|ev| {
+            ev["type"].as_str() == Some("turn_failed")
+                && ev["code"].as_str() == Some("invalid-stream")
+                && ev["details"]["reason"].as_str() == Some("invalid-delta")
+        }));
+
+        // Turn 3: 2xx non-SSE JSON surfaces structured `invalid-stream (HTTP 200, gateway_err)`.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "触发非 SSE 响应",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view3 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            view3.last_error.as_deref(),
+            Some("invalid-stream (HTTP 200, gateway_err)")
+        );
+
+        server_task.abort();
     }
 }

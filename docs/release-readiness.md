@@ -1,5 +1,11 @@
 # v0.1.1 发布就绪说明
 
+## v0.2.1 发布范围与已知验收缺口
+
+v0.2.1 将 Coach 运行时从 Solaris Agent v0.15.0 升级至 v0.16.0，修复第三方 OpenAI 兼容网关在流式对话时出现的 `invalid-stream` 问题（覆盖空/可空 `delta.tool_calls` 与 `function_call`、可空工具续传字段、缺失或 `null` 的 `choices` usage 帧、`finish_reason` 后置帧及省略 `[DONE]` 的正常 EOF），并修复前后端错误格式化在 `error.message == error.code` 时吞掉 `details`（如 `reason`、`code`、`HTTP status`、`transport.source`、`upstream.type`）的问题。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
+
+本机已完成 `node scripts/release-artifacts.mjs verify-version --tag v0.2.1`、三平台桌面配置校验、`cargo clippy --locked --all-targets -- -D warnings`（0 警告）、全量 Rust `--locked` 单元与集成测试（632 项通过）以及前端构建与 70 个测试文件（615 项通过）；Windows 与 Linux 原生 GUI 及真实远端第三方网关人工回归仍受对应环境限制，不在发布说明中描述为已全部人工验收。macOS 包继续使用固定自签名身份且未公证，Windows 安装包未签名。
+
 ## v0.2.0 发布范围与已知验收缺口
 
 v0.2.0 将 Coach 运行时全面升级至 Solaris Agent v0.15.0，重构 Arc UI 对话、工具流、思考过程、只读上下文占用指示器、引用芯片与行内敏感确认，并支持进行中直接输入切换为「打断并发送」、单供应商多协议模型覆写及 26 项前后端体验修复。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。

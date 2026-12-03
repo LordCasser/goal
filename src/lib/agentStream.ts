@@ -156,13 +156,15 @@ function formatTurnFailedError(ev: Record<string, unknown>): string | null {
     ev.error && typeof ev.error === "object" && !Array.isArray(ev.error)
       ? (ev.error as Record<string, unknown>)
       : undefined;
-  if (typeof ev.message === "string" && ev.message.trim()) return ev.message;
-  if (typeof errObj?.message === "string" && errObj.message.trim()) return errObj.message;
-
   const code =
     (typeof ev.code === "string" && ev.code) ||
     (typeof errObj?.code === "string" && errObj.code) ||
     null;
+
+  const proseMessage =
+    (typeof ev.message === "string" ? ev.message.trim() : "") ||
+    (typeof errObj?.message === "string" ? errObj.message.trim() : "");
+  if (proseMessage && proseMessage !== code) return proseMessage;
   if (!code) return null;
 
   const details =
@@ -187,6 +189,8 @@ function formatTurnFailedError(ev: Record<string, unknown>): string | null {
           ? details.status
           : undefined;
     if (status !== undefined) parts.push(`HTTP ${status}`);
+    if (typeof details.code === "string" && details.code) parts.push(details.code);
+    if (typeof details.reason === "string" && details.reason) parts.push(details.reason);
     const upstream =
       details.upstream && typeof details.upstream === "object"
         ? (details.upstream as Record<string, unknown>)
