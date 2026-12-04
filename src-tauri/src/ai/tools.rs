@@ -123,7 +123,82 @@ struct CreateGoalArgs {
     subtasks: Option<Vec<crate::domain::task::Subtask>>,
     #[serde(default)]
     root_color_key: Option<String>,
+    #[serde(default)]
+    completed: Option<bool>,
     /// Contract-required; consumed by the proposal audit trail, not read here.
+    #[allow(dead_code)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateLongTermGoalArgs {
+    cycle_id: String,
+    title: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    subtasks: Option<Vec<crate::domain::task::Subtask>>,
+    #[serde(default)]
+    root_color_key: Option<String>,
+    #[serde(default)]
+    completed: Option<bool>,
+    #[allow(dead_code)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateWeeklyTaskArgs {
+    title: String,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    cycle_id: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    subtasks: Option<Vec<crate::domain::task::Subtask>>,
+    #[serde(default)]
+    root_color_key: Option<String>,
+    #[serde(default)]
+    completed: Option<bool>,
+    #[allow(dead_code)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateDailyTaskArgs {
+    title: String,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    cycle_id: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    subtasks: Option<Vec<crate::domain::task::Subtask>>,
+    #[serde(default)]
+    completed: Option<bool>,
+    #[allow(dead_code)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateLaterTaskArgs {
+    title: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    subtasks: Option<Vec<crate::domain::task::Subtask>>,
     #[allow(dead_code)]
     rationale: String,
 }
@@ -246,6 +321,10 @@ impl ToolRegistry {
     ) -> AppResult<(serde_json::Value, Option<AgentSkill>)> {
         if [
             "create_goal",
+            "create_long_term_goal",
+            "create_weekly_task",
+            "create_daily_task",
+            "create_later_task",
             "update_goal",
             "delete_goal",
             "update_goal_breakdown",
@@ -368,6 +447,22 @@ impl ToolRegistry {
             "create_goal" => {
                 let args: CreateGoalArgs = parse_args(call)?;
                 Ok((create_goal(db, cycle_id, &args)?, None))
+            }
+            "create_long_term_goal" => {
+                let args: CreateLongTermGoalArgs = parse_args(call)?;
+                Ok((create_long_term_goal(db, &args)?, None))
+            }
+            "create_weekly_task" => {
+                let args: CreateWeeklyTaskArgs = parse_args(call)?;
+                Ok((create_weekly_task(db, &args)?, None))
+            }
+            "create_daily_task" => {
+                let args: CreateDailyTaskArgs = parse_args(call)?;
+                Ok((create_daily_task(db, &args)?, None))
+            }
+            "create_later_task" => {
+                let args: CreateLaterTaskArgs = parse_args(call)?;
+                Ok((create_later_task(db, &args)?, None))
             }
             "update_goal" => {
                 let args: UpdateGoalArgs = parse_args(call)?;
@@ -656,6 +751,7 @@ fn create_goal(db: &Db, cycle_id: &str, args: &CreateGoalArgs) -> AppResult<serd
         title: args.title.clone(),
         note: args.note.clone(),
         subtasks: args.subtasks.clone().unwrap_or_default(),
+        completed: args.completed.unwrap_or(false),
         parent_id: args.parent_id.clone(),
         root_color_key: args.root_color_key.clone(),
         needs_refinement,
@@ -666,7 +762,190 @@ fn create_goal(db: &Db, cycle_id: &str, args: &CreateGoalArgs) -> AppResult<serd
     Ok(json!({
         "status": "proposed",
         "task_id": mutation.value.id,
+        "cycle_id": mutation.value.cycle_id,
         "title": mutation.value.title,
+        "completed": mutation.value.completed,
+    }))
+}
+
+fn parse_strict_date(raw: &str) -> AppResult<chrono::NaiveDate> {
+    crate::domain::calendar::parse_date(raw)
+        .filter(|date| crate::domain::calendar::format_date(*date) == raw)
+        .ok_or_else(|| AppError::validation("invalid_date", "date must be YYYY-MM-DD"))
+}
+
+fn precheck_parent_exists(db: &Db, parent_id: Option<&str>) -> AppResult<()> {
+    if let Some(pid) = parent_id {
+        let conn = db.pool().get()?;
+        tasks_repo::require(&conn, pid)?;
+    }
+    Ok(())
+}
+
+fn create_long_term_goal(db: &Db, args: &CreateLongTermGoalArgs) -> AppResult<serde_json::Value> {
+    if args.cycle_id.trim().is_empty() {
+        return Err(AppError::validation(
+            "cycle_required",
+            "Pass a long-term cycle_id from <current_horizons>, list_cycles, or create_long_term_plan.",
+        ));
+    }
+    {
+        let conn = db.pool().get()?;
+        let cycle = cycles_repo::require(&conn, &args.cycle_id)?;
+        if cycle.cycle_type != CycleType::Month || cycle.id == crate::domain::cycle::LATER_CYCLE_ID
+        {
+            return Err(AppError::validation(
+                "unsupported_cycle_type",
+                "create_long_term_goal only targets a long-term (month) cycle; use create_weekly_task, create_daily_task, or create_later_task for other horizons.",
+            ));
+        }
+    }
+    let input = TaskInput {
+        title: args.title.clone(),
+        note: args.note.clone(),
+        subtasks: args.subtasks.clone().unwrap_or_default(),
+        completed: args.completed.unwrap_or(false),
+        parent_id: args.parent_id.clone(),
+        root_color_key: args.root_color_key.clone(),
+        needs_refinement: Some(true),
+        needs_breakdown: Some(true),
+        ..TaskInput::default()
+    };
+    let mutation = proposals::apply_upsert_preview(db, &args.cycle_id, &input, now_ms())?;
+    Ok(json!({
+        "status": "proposed",
+        "task_id": mutation.value.id,
+        "cycle_id": mutation.value.cycle_id,
+        "title": mutation.value.title,
+        "completed": mutation.value.completed,
+    }))
+}
+
+fn create_weekly_task(db: &Db, args: &CreateWeeklyTaskArgs) -> AppResult<serde_json::Value> {
+    if args.title.trim().is_empty() {
+        return Err(AppError::validation("invalid_title", "A goal needs a title"));
+    }
+    precheck_parent_exists(db, args.parent_id.as_deref())?;
+    let today = crate::domain::calendar::today_local();
+    let now = now_ms();
+    let (cycle, cycle_created) = match args.cycle_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(cid) => {
+            let conn = db.pool().get()?;
+            let c = cycles_repo::require(&conn, cid)?;
+            if c.cycle_type != CycleType::Week {
+                return Err(AppError::validation(
+                    "unsupported_cycle_type",
+                    "create_weekly_task only targets a week cycle; pass date or a week cycle_id.",
+                ));
+            }
+            (c, false)
+        }
+        None => {
+            let target_date = match args.date.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(raw) => parse_strict_date(raw)?,
+                None => today,
+            };
+            let (mutation, created) =
+                crate::service::cycles::ensure_week_cycle(db, target_date, None, None, today, now)?;
+            (mutation.value, created)
+        }
+    };
+    let input = TaskInput {
+        title: args.title.clone(),
+        note: args.note.clone(),
+        subtasks: args.subtasks.clone().unwrap_or_default(),
+        completed: args.completed.unwrap_or(false),
+        parent_id: args.parent_id.clone(),
+        root_color_key: args.root_color_key.clone(),
+        needs_refinement: None,
+        needs_breakdown: None,
+        ..TaskInput::default()
+    };
+    let mutation = proposals::apply_upsert_preview(db, &cycle.id, &input, now)?;
+    Ok(json!({
+        "status": "proposed",
+        "task_id": mutation.value.id,
+        "cycle_id": cycle.id,
+        "cycle_created": cycle_created,
+        "starts_on": cycle.starts_on,
+        "ends_on": cycle.ends_on,
+        "title": mutation.value.title,
+        "completed": mutation.value.completed,
+    }))
+}
+
+fn create_daily_task(db: &Db, args: &CreateDailyTaskArgs) -> AppResult<serde_json::Value> {
+    if args.title.trim().is_empty() {
+        return Err(AppError::validation("invalid_title", "A goal needs a title"));
+    }
+    precheck_parent_exists(db, args.parent_id.as_deref())?;
+    let today = crate::domain::calendar::today_local();
+    let now = now_ms();
+    let (cycle, cycle_created) = match args.cycle_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(cid) => {
+            let conn = db.pool().get()?;
+            let c = cycles_repo::require(&conn, cid)?;
+            if c.cycle_type != CycleType::Day {
+                return Err(AppError::validation(
+                    "unsupported_cycle_type",
+                    "create_daily_task only targets a day cycle; pass date or a day cycle_id.",
+                ));
+            }
+            (c, false)
+        }
+        None => {
+            let target_date = match args.date.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(raw) => parse_strict_date(raw)?,
+                None => today,
+            };
+            let (mutation, created) =
+                crate::service::cycles::ensure_day_cycle(db, target_date, None, None, today, now)?;
+            (mutation.value, created)
+        }
+    };
+    let input = TaskInput {
+        title: args.title.clone(),
+        note: args.note.clone(),
+        subtasks: args.subtasks.clone().unwrap_or_default(),
+        completed: args.completed.unwrap_or(false),
+        parent_id: args.parent_id.clone(),
+        root_color_key: None,
+        needs_refinement: None,
+        needs_breakdown: None,
+        ..TaskInput::default()
+    };
+    let mutation = proposals::apply_upsert_preview(db, &cycle.id, &input, now)?;
+    Ok(json!({
+        "status": "proposed",
+        "task_id": mutation.value.id,
+        "cycle_id": cycle.id,
+        "cycle_created": cycle_created,
+        "date": cycle.starts_on,
+        "title": mutation.value.title,
+        "completed": mutation.value.completed,
+    }))
+}
+
+fn create_later_task(db: &Db, args: &CreateLaterTaskArgs) -> AppResult<serde_json::Value> {
+    let input = TaskInput {
+        title: args.title.clone(),
+        note: args.note.clone(),
+        subtasks: args.subtasks.clone().unwrap_or_default(),
+        completed: false,
+        parent_id: None,
+        root_color_key: None,
+        needs_refinement: None,
+        needs_breakdown: None,
+        ..TaskInput::default()
+    };
+    let mutation =
+        proposals::apply_upsert_preview(db, crate::domain::cycle::LATER_CYCLE_ID, &input, now_ms())?;
+    Ok(json!({
+        "status": "proposed",
+        "task_id": mutation.value.id,
+        "cycle_id": mutation.value.cycle_id,
+        "title": mutation.value.title,
+        "completed": mutation.value.completed,
     }))
 }
 
@@ -811,8 +1090,9 @@ fn object_schema(properties: serde_json::Value, required: &[&str]) -> serde_json
     schema
 }
 
-/// Returns the 27 Goal domain tools split into `(12 eager core tools, 15 deferred specialized tools)`
-/// for Solaris Agent's static prefix + progressive discovery (`search_tools`).
+/// Returns the dedicated single-action Goal domain tools split into
+/// `(eager core tools, deferred specialized tools)` for Solaris Agent's static
+/// prefix + progressive discovery (`search_tools`).
 pub fn all_domain_tool_defs() -> (Vec<ToolDef>, Vec<ToolDef>) {
     use crate::ai::tool_catalog as cat;
     let eager = vec![
@@ -820,16 +1100,29 @@ pub fn all_domain_tool_defs() -> (Vec<ToolDef>, Vec<ToolDef>) {
         def_get_cycle_context(),
         def_get_task_details(),
         cat::def_get_calendar(),
+        cat::def_get_month_calendar(),
+        cat::def_get_week_calendar(),
+        cat::def_calculate_date_offset(),
         cat::def_get_pending_changes(),
-        def_create_goal(),
+        cat::def_create_long_term_plan(),
+        cat::def_create_weekly_plan(),
+        cat::def_create_daily_plan(),
+        def_create_long_term_goal(),
+        def_create_weekly_task(),
+        def_create_daily_task(),
+        def_create_later_task(),
         def_update_goal(),
         def_delete_goal(),
         def_update_goal_breakdown(),
         cat::def_propose_task_organization(),
-        cat::def_propose_cycle(),
         cat::def_propose_focus_block(),
     ];
     let deferred = vec![
+        cat::def_calculate_date_diff(),
+        cat::def_start_cycle(),
+        cat::def_finish_cycle(),
+        cat::def_delete_cycle(),
+        cat::def_copy_uncompleted_tasks(),
         def_get_period_context(),
         def_get_planning_issues(),
         def_start_review(),
@@ -885,10 +1178,95 @@ fn def_start_review() -> ToolDef {
     )
 }
 
+fn def_create_long_term_goal() -> ToolDef {
+    let mut def = ToolDef::new(
+        "create_long_term_goal",
+        "Create a goal inside an existing long-term (month) cycle immediately (status: \"applied\"). Pass a long-term cycle_id from <current_horizons>, list_cycles, or create_long_term_plan.",
+        object_schema(
+            json!({
+                "cycle_id": { "type": "string", "minLength": 1, "description": "Target long-term cycle ID" },
+                "title": { "type": "string", "minLength": 1, "description": "The goal title in the user's language" },
+                "note": { "type": ["string", "null"], "description": "Optional note text" },
+                "parent_id": { "type": ["string", "null"], "description": "Optional parent task ID in the same long-term cycle" },
+                "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
+                "root_color_key": {"enum":["red","amber","gold","green","teal","blue","indigo","plum",null],"description":"Optional color for a top-level long-term goal"},
+                "completed": { "type": "boolean", "description": "Initial completion state (default false)" },
+                "rationale": { "type": "string", "minLength": 1, "description": "Why this goal, grounded in what the user said" },
+            }),
+            &["cycle_id", "title", "rationale"],
+        ),
+    );
+    def.input_schema["$defs"] = json!({"subtask":{"type":"object","properties":{"title":{"type":"string"},"completed":{"type":"boolean"},"children":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"}}},"required":["title","completed"],"additionalProperties":false}});
+    def
+}
+
+fn def_create_weekly_task() -> ToolDef {
+    let mut def = ToolDef::new(
+        "create_weekly_task",
+        "Create a weekly task immediately (status: \"applied\"). Accepts any local date YYYY-MM-DD inside the target week (past for backfilling, current, or future) and automatically creates the weekly plan container if it does not exist yet. Omit both date and cycle_id for the current week. Can link to a long-term goal via parent_id or stay independent (parent_id: null).",
+        object_schema(
+            json!({
+                "title": { "type": "string", "minLength": 1, "description": "The weekly task title in the user's language" },
+                "date": { "oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}, {"type":"null"}], "description": "Any local date YYYY-MM-DD inside the target week (past/current/future); snaps to week_start_day and auto-creates the week plan if missing" },
+                "cycle_id": { "type": ["string", "null"], "description": "Optional existing weekly cycle ID (omit if specifying date or using current week)" },
+                "parent_id": { "type": ["string", "null"], "description": "Optional parent long-term goal ID or same-cycle parent task ID (null for standalone weekly work)" },
+                "note": { "type": ["string", "null"], "description": "Optional note text" },
+                "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
+                "root_color_key": {"enum":["red","amber","gold","green","teal","blue","indigo","plum",null],"description":"Optional color for an independent top-level weekly task"},
+                "completed": { "type": "boolean", "description": "Initial completion state (default false; set true when backfilling already-finished past work)" },
+                "rationale": { "type": "string", "minLength": 1, "description": "Why this weekly task, grounded in what the user said" },
+            }),
+            &["title", "rationale"],
+        ),
+    );
+    def.input_schema["$defs"] = json!({"subtask":{"type":"object","properties":{"title":{"type":"string"},"completed":{"type":"boolean"},"children":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"}}},"required":["title","completed"],"additionalProperties":false}});
+    def
+}
+
+fn def_create_daily_task() -> ToolDef {
+    let mut def = ToolDef::new(
+        "create_daily_task",
+        "Create a daily task for a specific local date immediately (status: \"applied\"). Supports past dates (for backfilling earlier unlogged days), today (default when date and cycle_id are omitted), and future dates; automatically creates the day plan container if it does not exist yet. Set completed=true when backfilling finished work on past days. Can link to a weekly task or long-term goal via parent_id, or stay independent (parent_id: null).",
+        object_schema(
+            json!({
+                "title": { "type": "string", "minLength": 1, "description": "The daily task title in the user's language" },
+                "date": { "oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}, {"type":"null"}], "description": "Local calendar date YYYY-MM-DD (past for backfilling, today by default, or future); auto-creates the day plan if missing" },
+                "cycle_id": { "type": ["string", "null"], "description": "Optional existing daily cycle ID (omit if specifying date or using today)" },
+                "parent_id": { "type": ["string", "null"], "description": "Optional parent weekly task ID, long-term goal ID, or same-cycle parent task ID (null for standalone daily work)" },
+                "note": { "type": ["string", "null"], "description": "Optional note text" },
+                "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
+                "completed": { "type": "boolean", "description": "Initial completion state (default false; set true when backfilling finished past-day work)" },
+                "rationale": { "type": "string", "minLength": 1, "description": "Why this daily task, grounded in what the user said" },
+            }),
+            &["title", "rationale"],
+        ),
+    );
+    def.input_schema["$defs"] = json!({"subtask":{"type":"object","properties":{"title":{"type":"string"},"completed":{"type":"boolean"},"children":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"}}},"required":["title","completed"],"additionalProperties":false}});
+    def
+}
+
+fn def_create_later_task() -> ToolDef {
+    let mut def = ToolDef::new(
+        "create_later_task",
+        "Add an uncommitted idea or someday item to the Do Later list immediately (status: \"applied\").",
+        object_schema(
+            json!({
+                "title": { "type": "string", "minLength": 1, "description": "The Later item title in the user's language" },
+                "note": { "type": ["string", "null"], "description": "Optional note text" },
+                "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
+                "rationale": { "type": "string", "minLength": 1, "description": "Why this belongs in Do Later" },
+            }),
+            &["title", "rationale"],
+        ),
+    );
+    def.input_schema["$defs"] = json!({"subtask":{"type":"object","properties":{"title":{"type":"string"},"completed":{"type":"boolean"},"children":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/subtask"}}},"required":["title","completed"],"additionalProperties":false}});
+    def
+}
+
 fn def_create_goal() -> ToolDef {
     let mut def = ToolDef::new(
         "create_goal",
-        "Create a new goal or task in the focused or explicitly identified cycle, optionally with note, parent_id (same-cycle subtask or cross-level goal link), subtasks checklist, and root_color_key for a long-term or independent weekly goal. Applies immediately (status: \"applied\"); report it as created. An empty trailing row in the list is reused for root goals.",
+        "Create a new goal or task in the focused or explicitly identified cycle, optionally with note, parent_id (same-cycle subtask or cross-level goal link), subtasks checklist, root_color_key, and initial completed state. Applies immediately (status: \"applied\"); report it as created. An empty trailing row in the list is reused for root goals.",
         object_schema(
             json!({
                 "cycle_id": { "type": ["string", "null"], "description": "Omit for the focused cycle, or pass an existing cycle ID from list_cycles" },
@@ -897,6 +1275,7 @@ fn def_create_goal() -> ToolDef {
                 "parent_id": { "type": ["string", "null"], "description": "Optional parent task ID (same-cycle subtask or valid cross-level parent goal)" },
                 "subtasks": {"type":["array","null"],"maxItems":100,"items":{"$ref":"#/$defs/subtask"},"description":"Optional initial checklist items"},
                 "root_color_key": {"enum":["red","amber","gold","green","teal","blue","indigo","plum",null],"description":"Optional color for a top-level long-term or independent weekly goal"},
+                "completed": { "type": "boolean", "description": "Optional initial completion state (default false)" },
                 "rationale": { "type": "string", "description": "why this goal, naming what the user said" },
             }),
             &["title", "rationale"],
@@ -1869,8 +2248,15 @@ mod tests {
         }
         assert_eq!(all.len(), 28);
         let (eager, deferred) = all_domain_tool_defs();
-        assert_eq!(eager.len(), 12);
-        assert_eq!(deferred.len(), 15);
+        assert_eq!(eager.len(), 20);
+        assert_eq!(deferred.len(), 20);
+        for def in eager.iter().chain(deferred.iter()) {
+            assert!(!def.description.is_empty());
+            assert_eq!(def.input_schema["type"], "object");
+            assert_eq!(def.input_schema["additionalProperties"], false);
+            assert_ne!(def.name, "propose_cycle", "overloaded propose_cycle replaced by dedicated tools");
+            assert_ne!(def.name, "create_goal", "generic create_goal replaced by horizon-specific tools");
+        }
     }
 
     // -- write tools respect ended cycles via the service rule -----------------

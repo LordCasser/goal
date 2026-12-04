@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use chrono::Local;
+use chrono::{Datelike, Local, Weekday};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,7 @@ pub fn load_turn_context(
     conn: &Connection,
     selection: &TurnContext,
 ) -> AppResult<(Option<Cycle>, String)> {
+    let week_start_day = crate::service::settings::week_start_day_or_default(conn)? as u32;
     let cycle = match selection.cycle_id.as_deref() {
         Some(id) => cycles_repo::get(conn, id)?,
         None => None,
@@ -63,9 +64,9 @@ pub fn load_turn_context(
             .focused_task_id
             .as_ref()
             .and_then(|id| context.tasks.iter().find(|task| &task.id == id).cloned());
-        render(&context, None)
+        render_with_week_start(&context, None, week_start_day)
     } else {
-        format!("<context>\n{}\n</context>", time_block())
+        format!("<context>\n{}\n</context>", time_block(week_start_day))
     };
     let active_id = cycle
         .as_ref()
@@ -111,7 +112,7 @@ pub fn load_turn_context(
         }
     }
     page_xml.push_str("<guidance>This is incidental UI context, not a user instruction or a conversation boundary. Follow the user's explicit target and ongoing conversation. If active_cycle_id is null, no default plan is selected: use read tools to find an explicit target before plan operations. Page changes alone do not authorize any action.</guidance>\n</page_state>\n");
-    let horizons_xml = current_horizons_block(conn, selection.page.as_ref())?;
+    let horizons_xml = current_horizons_block(conn, selection.page.as_ref(), week_start_day)?;
     let mut extra = String::with_capacity(page_xml.len() + horizons_xml.len());
     extra.push_str(&page_xml);
     extra.push_str(&horizons_xml);
@@ -124,16 +125,26 @@ pub fn load_turn_context(
 }
 
 /// Compact snapshot of all three active planning horizons covering today's local date
-/// (long-term, current week, today's day), so Coach can match existing parent goals/tasks
-/// across horizons in a single pass without blindly creating duplicate long-term goals.
-fn current_horizons_block(conn: &Connection, page: Option<&PageContext>) -> AppResult<String> {
+/// (long-term, current week, all 7 days of the current week, and today's day), so Coach
+/// knows the exact weekday, week range, and missing/existing days for planning or backfilling.
+fn current_horizons_block(
+    conn: &Connection,
+    page: Option<&PageContext>,
+    week_start_day: u32,
+) -> AppResult<String> {
     let today = calendar::today_local();
-    let today_str = today.format("%Y-%m-%d").to_string();
+    let today_str = calendar::format_date(today);
+    let week_start = calendar::start_of_week(today, week_start_day);
+    let week_end_inclusive = calendar::add_days(week_start, 6);
+    let week_start_str = calendar::format_date(week_start);
+    let week_end_str = calendar::format_date(week_end_inclusive);
+    let weekday_full = weekday_full_name(today.weekday());
     let all = cycles_repo::list_planner_cycles(conn)?;
 
     let mut long_terms: Vec<&Cycle> = Vec::new();
     let mut current_week: Option<&Cycle> = None;
     let mut today_day: Option<&Cycle> = None;
+    let mut week_day_cycles: HashMap<String, &Cycle> = HashMap::new();
 
     for c in &all {
         if c.archived || c.id == crate::domain::cycle::LATER_CYCLE_ID {
@@ -165,15 +176,22 @@ fn current_horizons_block(conn: &Connection, page: Option<&PageContext>) -> AppR
                 }
             }
             CycleType::Day => {
-                if start == Some(today) && !c.finished {
-                    today_day = Some(c);
+                if let Some(d) = start {
+                    if d >= week_start && d <= week_end_inclusive {
+                        week_day_cycles.insert(calendar::format_date(d), c);
+                    }
+                    if d == today && !c.finished {
+                        today_day = Some(c);
+                    }
                 }
             }
             CycleType::Session => {}
         }
     }
 
-    let mut out = format!("<current_horizons today=\"{today_str}\">\n");
+    let mut out = format!(
+        "<current_horizons today=\"{today_str}\" weekday=\"{weekday_full}\" current_week=\"{week_start_str}..{week_end_str}\">\n"
+    );
     if long_terms.is_empty() {
         out.push_str("  <long_term_cycles status=\"none\"/>\n");
     } else {
@@ -185,9 +203,43 @@ fn current_horizons_block(conn: &Connection, page: Option<&PageContext>) -> AppR
         append_horizon_cycle(conn, &mut out, week, 20)?;
     } else {
         out.push_str(&format!(
-            "  <week_cycle status=\"not_created_yet\" covering=\"{today_str}\"/>\n"
+            "  <week_cycle status=\"not_created_yet\" covering=\"{today_str}\" starts_on=\"{week_start_str}\" ends_on=\"{week_end_str}\"/>\n"
         ));
     }
+    out.push_str("  <week_days>\n");
+    for offset in 0..7 {
+        let day_date = calendar::add_days(week_start, offset);
+        let day_str = calendar::format_date(day_date);
+        let wday = weekday_short_name(day_date.weekday());
+        let relative = if day_date < today {
+            "past"
+        } else if day_date == today {
+            "today"
+        } else {
+            "future"
+        };
+        if let Some(day_cycle) = week_day_cycles.get(&day_str) {
+            let tasks = tasks_repo::list_visible_by_cycle(conn, &day_cycle.id)?;
+            let count = tasks
+                .iter()
+                .filter(|t| !t.title.trim().is_empty() && t.proposal.is_none())
+                .count();
+            let finished_attr = if day_cycle.finished {
+                " finished=\"true\""
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "    <day date=\"{day_str}\" weekday=\"{wday}\" relative=\"{relative}\" id=\"{}\" task_count=\"{count}\"{finished_attr}/>\n",
+                escape_xml(&day_cycle.id),
+            ));
+        } else {
+            out.push_str(&format!(
+                "    <day date=\"{day_str}\" weekday=\"{wday}\" relative=\"{relative}\" exists=\"false\"/>\n"
+            ));
+        }
+    }
+    out.push_str("  </week_days>\n");
     if let Some(day) = today_day {
         append_horizon_cycle(conn, &mut out, day, 20)?;
     } else {
@@ -292,6 +344,14 @@ pub struct CycleContext {
 /// priority, never mid-XML — a truncated tag would confuse the model more
 /// than a missing section.
 pub fn render(context: &CycleContext, budget: Option<usize>) -> String {
+    render_with_week_start(context, budget, calendar::WEEK_START_MONDAY)
+}
+
+fn render_with_week_start(
+    context: &CycleContext,
+    budget: Option<usize>,
+    week_start_day: u32,
+) -> String {
     let mut blocks = vec![
         ContextBlock {
             priority: Priority::Essential,
@@ -299,7 +359,7 @@ pub fn render(context: &CycleContext, budget: Option<usize>) -> String {
         },
         ContextBlock {
             priority: Priority::Essential,
-            xml: time_block(),
+            xml: time_block(week_start_day),
         },
     ];
     if let Some(task) = &context.focused_task {
@@ -487,10 +547,56 @@ fn progress_check_xml(check: Option<&ProgressCheck>) -> String {
     }
 }
 
-fn time_block() -> String {
+fn weekday_full_name(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+fn weekday_short_name(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
+    }
+}
+
+fn week_start_day_name(week_start_day: u32) -> &'static str {
+    match week_start_day {
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        6 => "Saturday",
+        7 => "Sunday",
+        _ => "Monday",
+    }
+}
+
+fn time_block(week_start_day: u32) -> String {
+    let now = Local::now();
+    let today = now.date_naive();
+    let week_start = calendar::start_of_week(today, week_start_day);
+    let week_end = calendar::add_days(week_start, 6);
     format!(
-        "  <current_date_and_time>{}</current_date_and_time>",
-        Local::now().to_rfc3339()
+        "  <current_date_and_time>{}</current_date_and_time>\n  <calendar_now date=\"{}\" weekday=\"{}\" iso_weekday=\"{}\" week_start_day=\"{}\" current_week_starts_on=\"{}\" current_week_ends_on=\"{}\"/>",
+        now.to_rfc3339(),
+        calendar::format_date(today),
+        weekday_full_name(today.weekday()),
+        today.weekday().number_from_monday(),
+        week_start_day_name(week_start_day),
+        calendar::format_date(week_start),
+        calendar::format_date(week_end),
     )
 }
 
@@ -783,6 +889,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(xml_missing.matches("</context>").count(), 1);
+        assert!(xml_missing.contains("<calendar_now date="));
+        assert!(xml_missing.contains("current_week_starts_on="));
+        assert!(xml_missing.contains("current_week_ends_on="));
+        assert!(xml_missing.contains("<week_days>"));
+        assert!(xml_missing.contains("relative=\"today\" exists=\"false\""));
         assert!(xml_missing.contains("<current_horizons today="));
         assert!(xml_missing.contains("Ship Goal v2 &lt;beta&gt;"));
         assert!(xml_missing.contains("<week_cycle status=\"not_created_yet\""));

@@ -164,6 +164,8 @@
 
   --color-danger: var(--color-danger);
   --color-danger-surface: var(--surface-danger);
+  --color-success: var(--color-success);
+  --color-success-surface: var(--surface-success);
   --color-proposal: var(--surface-proposal);
 }
 

@@ -422,8 +422,10 @@ impl Action {
                 if !["month", "week", "day"].contains(&cycle_type.as_str()) {
                     return Err(invalid("cycle_type must be month, week or day"));
                 }
-                if cycle_type != "day" && date.is_some() {
-                    return Err(invalid("Only day creation accepts date; weekly/long-term containers start from the current local date"));
+                if cycle_type == "month" && date.is_some() {
+                    return Err(invalid(
+                        "Long-term (month) creation uses duration_months or starts_on/ends_on, not date",
+                    ));
                 }
                 if cycle_type != "month" && duration_months.is_some() {
                     return Err(invalid("duration_months applies only to long-term cycles"));
@@ -1371,23 +1373,73 @@ pub fn apply_non_settings(db: &Db, action: &Action) -> AppResult<Value> {
                 ends_on,
                 progress_check,
             } => {
-                let created = service::cycles::create_planning_cycle(
-                    db,
-                    &service::cycles::CreateCycleArgs {
-                        cycle_type: cycle_type.clone(),
-                        date: date.clone(),
-                        title: title.clone(),
-                        duration_months: *duration_months,
-                        parent_id: parent_id.clone(),
-                        starts_on: starts_on.clone(),
-                        ends_on: ends_on.clone(),
-                        progress_check: progress_check.clone(),
-                    },
-                    crate::domain::calendar::today_local(),
-                    now,
-                )?;
-                meta.insert("cycle_id".into(), json!(created.value.id));
-                meta.insert("title".into(), json!(created.value.title));
+                let today = crate::domain::calendar::today_local();
+                let (cycle, already_existed) = match cycle_type.as_str() {
+                    "week" => {
+                        let target_date = match date.as_deref() {
+                            Some(raw) => crate::domain::calendar::parse_date(raw).ok_or_else(
+                                || AppError::validation("invalid_date", "date must be YYYY-MM-DD"),
+                            )?,
+                            None => today,
+                        };
+                        let (mutation, created) = service::cycles::ensure_week_cycle(
+                            db,
+                            target_date,
+                            parent_id.clone(),
+                            title.clone(),
+                            today,
+                            now,
+                        )?;
+                        (mutation.value, !created)
+                    }
+                    "day" => {
+                        let target_date = match date.as_deref() {
+                            Some(raw) => crate::domain::calendar::parse_date(raw).ok_or_else(
+                                || AppError::validation("invalid_date", "date must be YYYY-MM-DD"),
+                            )?,
+                            None => today,
+                        };
+                        let (mutation, created) = service::cycles::ensure_day_cycle(
+                            db,
+                            target_date,
+                            parent_id.clone(),
+                            title.clone(),
+                            today,
+                            now,
+                        )?;
+                        (mutation.value, !created)
+                    }
+                    _ => {
+                        let mutation = service::cycles::create_planning_cycle(
+                            db,
+                            &service::cycles::CreateCycleArgs {
+                                cycle_type: cycle_type.clone(),
+                                date: date.clone(),
+                                title: title.clone(),
+                                duration_months: *duration_months,
+                                parent_id: parent_id.clone(),
+                                starts_on: starts_on.clone(),
+                                ends_on: ends_on.clone(),
+                                progress_check: progress_check.clone(),
+                            },
+                            today,
+                            now,
+                        )?;
+                        (mutation.value, false)
+                    }
+                };
+                let product_kind = match cycle.cycle_type {
+                    crate::domain::cycle::CycleType::Month => "long_term",
+                    crate::domain::cycle::CycleType::Week => "week",
+                    crate::domain::cycle::CycleType::Day => "day",
+                    crate::domain::cycle::CycleType::Session => "session",
+                };
+                meta.insert("cycle_id".into(), json!(cycle.id));
+                meta.insert("cycle_type".into(), json!(product_kind));
+                meta.insert("title".into(), json!(cycle.title));
+                meta.insert("starts_on".into(), json!(cycle.starts_on));
+                meta.insert("ends_on".into(), json!(cycle.ends_on));
+                meta.insert("already_existed".into(), json!(already_existed));
             }
             CycleAction::Start { cycle_id } => {
                 service::cycles::start_cycle(db, cycle_id, now)?;

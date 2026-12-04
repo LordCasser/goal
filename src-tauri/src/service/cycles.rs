@@ -255,6 +255,85 @@ pub fn create_planning_cycle(
     Ok(mutation)
 }
 
+/// Idempotently resolves or creates the natural week container covering `date`
+/// (past, current, or future), snapping to the user's `week_start_day`.
+/// Returns `(mutation, created)` where `created == false` when an existing
+/// non-archived weekly container was reused.
+pub fn ensure_week_cycle(
+    db: &Db,
+    date: NaiveDate,
+    parent_id: Option<String>,
+    title: Option<String>,
+    today: NaiveDate,
+    now: i64,
+) -> AppResult<(Mutation<Cycle>, bool)> {
+    {
+        let conn = db.pool().get()?;
+        let week_start_day = settings_service::week_start_day_or_default(&conn)? as u32;
+        let starts_on = calendar::start_of_week(date, week_start_day);
+        let key = week_key(starts_on);
+        if let Some(existing) = repo::get_by_calendar_key(&conn, &key)? {
+            if !existing.archived {
+                return Ok((Mutation::new(existing), false));
+            }
+        }
+    }
+    let mutation = create_planning_cycle(
+        db,
+        &CreateCycleArgs {
+            cycle_type: "week".into(),
+            parent_id,
+            title,
+            date: Some(format_date(date)),
+            ..Default::default()
+        },
+        today,
+        now,
+    )?;
+    Ok((mutation, true))
+}
+
+/// Idempotently resolves or creates the day container for `date` (past, today,
+/// or future). When `parent_id` is omitted and an active covering week already
+/// exists, the newly created day attaches under that week automatically.
+pub fn ensure_day_cycle(
+    db: &Db,
+    date: NaiveDate,
+    parent_id: Option<String>,
+    title: Option<String>,
+    today: NaiveDate,
+    now: i64,
+) -> AppResult<(Mutation<Cycle>, bool)> {
+    let date_str = format_date(date);
+    let effective_parent = {
+        let conn = db.pool().get()?;
+        let key = day_key(date);
+        if let Some(existing) = repo::get_by_calendar_key(&conn, &key)? {
+            if !existing.archived {
+                return Ok((Mutation::new(existing), false));
+            }
+        }
+        if parent_id.is_some() {
+            parent_id
+        } else {
+            find_covering_cycle(&conn, CycleType::Week, &date_str)?.map(|w| w.id)
+        }
+    };
+    let mutation = create_planning_cycle(
+        db,
+        &CreateCycleArgs {
+            cycle_type: "day".into(),
+            parent_id: effective_parent,
+            title,
+            date: Some(date_str),
+            ..Default::default()
+        },
+        today,
+        now,
+    )?;
+    Ok((mutation, true))
+}
+
 fn auto_carry_enabled(conn: &Connection) -> AppResult<bool> {
     Ok(crate::repository::settings::get(
         conn,

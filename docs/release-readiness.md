@@ -1,5 +1,11 @@
 # v0.1.1 发布就绪说明
 
+## v0.2.2 发布范围与已知验收缺口
+
+v0.2.2 优化了 AI 供应商与模型的分层配置 UX（全宽折叠卡片、内联模型编辑、按模型折叠覆写与一键恢复继承、统一高级连接与请求头折叠层、实时解析端点预览），为 Coach 自动注入当前日期/周边界与本周每日状态以支持回溯补录，将原有重载工具拆分为单一动作扁平参数工具（`create_long_term_plan` / `create_weekly_plan` / `create_daily_plan`、`create_long_term_goal` / `create_weekly_task` / `create_daily_task` / `create_later_task` 等），并新增基于 `chrono` 的确定性日历查询与日期计算工具（`get_month_calendar`、`get_week_calendar`、`calculate_date_offset`、`calculate_date_diff`）。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
+
+本机已完成 `node scripts/release-artifacts.mjs verify-version --tag v0.2.2`、三平台桌面配置校验、`cargo clippy --locked --all-targets -- -D warnings`（0 警告）、全量 Rust `--locked` 单元与集成测试（637 项通过）以及前端构建与 70 个测试文件（617 项通过）；Windows 与 Linux 原生 GUI 及真实远端多供应商人工回归仍受对应环境限制，不在发布说明中描述为已全部人工验收。macOS 包继续使用固定自签名身份且未公证，Windows 安装包未签名。
+
 ## v0.2.1 发布范围与已知验收缺口
 
 v0.2.1 将 Coach 运行时从 Solaris Agent v0.15.0 升级至 v0.16.0，修复第三方 OpenAI 兼容网关在流式对话时出现的 `invalid-stream` 问题（覆盖空/可空 `delta.tool_calls` 与 `function_call`、可空工具续传字段、缺失或 `null` 的 `choices` usage 帧、`finish_reason` 后置帧及省略 `[DONE]` 的正常 EOF），并修复前后端错误格式化在 `error.message == error.code` 时吞掉 `details`（如 `reason`、`code`、`HTTP status`、`transport.source`、`upstream.type`）的问题。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。

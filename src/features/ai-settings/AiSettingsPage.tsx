@@ -1,29 +1,51 @@
 /**
- * Settings → AI: provider navigation beside its editable detail panel.
- * AI settings have no backend event; successful mutations invalidate this page’s
- * query while ProviderForm keeps its own unsaved fields until selection changes.
+ * Settings → AI: layered full-width provider & model configuration.
+ *
+ * Hierarchy tailored for the common single-provider workflow while scaling
+ * cleanly to multiple providers:
+ * 1. Compact active-model selector strip at the top.
+ * 2. Full-width collapsible provider cards (single provider expanded by
+ *    default; additional providers collapse cleanly without a cramped sidebar).
+ * 3. Compact Coach preferences block at the bottom.
  */
-import { useCallback, useEffect, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { Button, Input, Checkbox, EmptyState, ProgressDot, Select, SelectGroup, SelectItem, SelectLabel, cn } from "../../ui";
+import {
+  Button,
+  Checkbox,
+  EmptyState,
+  Input,
+  ProgressDot,
+  Select,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+} from "../../ui";
 import { qk } from "../../lib/events";
-import { getAiSettings, getAppFlag, setAppFlag, setActiveProvider } from "../../lib/ipc";
+import { getAiSettings, getAppFlag, setActiveProvider, setAppFlag } from "../../lib/ipc";
 import { errorMessage, useTranslation } from "../../lib/i18n";
 import type { AiSettingsSummary } from "../../lib/ipc";
 import { ProviderForm } from "./ProviderForm";
-import { AI_AVAILABILITY_KEY, AI_SETTINGS_KEY, PLAN_WITH_AI_FLAG, PLAN_WITH_AI_KEY, usePlanWithAIPreference } from "../agent/PlanWithAI";
-
-/** 仅本页消费的字面量查询键（见文件头注释）。 */
-
-type Selection = { kind: "provider"; id: string } | { kind: "new" } | null;
+import {
+  AI_AVAILABILITY_KEY,
+  AI_SETTINGS_KEY,
+  PLAN_WITH_AI_FLAG,
+  PLAN_WITH_AI_KEY,
+  usePlanWithAIPreference,
+} from "../agent/PlanWithAI";
 
 export function AiSettingsPage(): JSX.Element {
   const { t } = useTranslation("ai");
   const queryClient = useQueryClient();
-  const contextSetting = useQuery({ queryKey: ["app-flag", "ai.context-idle-minutes"], queryFn: () => getAppFlag("ai.context-idle-minutes") });
+  const contextSetting = useQuery({
+    queryKey: ["app-flag", "ai.context-idle-minutes"],
+    queryFn: () => getAppFlag("ai.context-idle-minutes"),
+  });
   const [contextMinutes, setContextMinutes] = useState("15");
-  useEffect(() => { if (contextSetting.isSuccess) setContextMinutes(contextSetting.data ?? "15"); }, [contextSetting.data, contextSetting.isSuccess]);
+  useEffect(() => {
+    if (contextSetting.isSuccess) setContextMinutes(contextSetting.data ?? "15");
+  }, [contextSetting.data, contextSetting.isSuccess]);
   const saveTimeout = useMutation({
     mutationFn: () => setAppFlag("ai.context-idle-minutes", contextMinutes),
     onSuccess: async () => {
@@ -31,7 +53,8 @@ export function AiSettingsPage(): JSX.Element {
       await queryClient.invalidateQueries({ queryKey: ["agent-conversation"] });
     },
   });
-  const validTimeout = /^\d+$/.test(contextMinutes) && Number(contextMinutes) >= 1 && Number(contextMinutes) <= 1440;
+  const validTimeout =
+    /^\d+$/.test(contextMinutes) && Number(contextMinutes) >= 1 && Number(contextMinutes) <= 1440;
   const preference = usePlanWithAIPreference();
   const planEntry = useMutation({
     mutationFn: (enabled: boolean) => setAppFlag(PLAN_WITH_AI_FLAG, String(enabled)),
@@ -43,22 +66,24 @@ export function AiSettingsPage(): JSX.Element {
   });
 
   // 写操作成功后的失效通知；同时刷新助理会话状态与上下文预算。
-  const invalidate = useCallback(
-    async () => { await Promise.all([
+  const invalidate = useCallback(async () => {
+    await Promise.all([
       queryClient.invalidateQueries({ queryKey: AI_SETTINGS_KEY }),
       queryClient.invalidateQueries({ queryKey: AI_AVAILABILITY_KEY }),
       queryClient.invalidateQueries({ queryKey: ["issue-report"] }),
       queryClient.invalidateQueries({ queryKey: qk.agentConversation() }),
-    ]); },
-    [queryClient],
-  );
+    ]);
+  }, [queryClient]);
 
   const activate = useMutation({
-    mutationFn: ({ providerId, modelId }: { providerId: string; modelId: string }) => setActiveProvider(providerId, modelId),
+    mutationFn: ({ providerId, modelId }: { providerId: string; modelId: string }) =>
+      setActiveProvider(providerId, modelId),
     onSuccess: invalidate,
   });
 
-  const [selection, setSelection] = useState<Selection>(null);
+  const initializedRef = useRef(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [addingNew, setAddingNew] = useState(false);
 
   const summary: AiSettingsSummary = settingsQuery.data ?? {
     active_provider: null,
@@ -67,162 +92,271 @@ export function AiSettingsPage(): JSX.Element {
     ai_available: false,
   };
 
-  // 选中态自愈：初次数据到达时选中激活项（否则第一项）；选中项被删除后
-  // 回落到剩余第一项或空态——删除激活供应商后后端本就不会自动挑替代
-  // （task 1.5），这里的回落只是列表浏览位置。
+  // Initial expansion: expand active (or first) provider so single-provider
+  // users land straight on their editable card; prune removed provider IDs.
   useEffect(() => {
     const data = settingsQuery.data;
     if (data === undefined) return;
-    setSelection((current) => {
-      if (current === null) {
-        const preferred = data.providers.find((p) => p.is_active) ?? data.providers[0];
-        return preferred ? { kind: "provider", id: preferred.id } : null;
+
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      const preferred = data.providers.find((p) => p.is_active) ?? data.providers[0];
+      if (preferred) {
+        setExpandedIds(new Set([preferred.id]));
       }
-      if (
-        current.kind === "provider" &&
-        !data.providers.some((p) => p.id === current.id)
-      ) {
-        const next = data.providers[0];
-        return next ? { kind: "provider", id: next.id } : null;
+      return;
+    }
+
+    setExpandedIds((current) => {
+      const validIds = new Set(data.providers.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of current) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
       }
-      return current;
+      return changed ? next : current;
     });
   }, [settingsQuery.data]);
 
-  const selected =
-    selection?.kind === "provider"
-      ? (summary.providers.find((p) => p.id === selection.id) ?? null)
-      : null;
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
-  const select = (id: string) => setSelection({ kind: "provider", id });
+  const handleSavedProvider = (providerId: string) => {
+    setAddingNew(false);
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      next.add(providerId);
+      return next;
+    });
+  };
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* 说明行（task 5.1/§9.3）：先说明接入方式与费用来源，再给当前状态。 */}
+    <div className="flex flex-col gap-4">
+      {/* Page header */}
       <header className="flex flex-col gap-1">
         <h3 className="text-section-title font-semibold text-primary">{t("settings.title")}</h3>
-        <p className="text-caption text-secondary">
-          {t("settings.description")}
-        </p>
+        <p className="text-caption text-secondary">{t("settings.description")}</p>
         {settingsQuery.isError && (
-          <p className="text-caption text-danger">{errorMessage(settingsQuery.error)}</p>
+          <p role="alert" className="text-caption text-danger">
+            {errorMessage(settingsQuery.error)}
+          </p>
         )}
       </header>
 
-      <section className="rounded-lg border border-light bg-content px-4 py-3">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <label htmlFor="active-ai-model" className="text-body font-medium">{t("settings.current")}</label>
-          <span className="flex items-center gap-1.5 text-caption text-secondary"><ProgressDot tone={summary.ai_available ? "active" : "idle"} />{summary.ai_available ? t("settings.connected") : t("settings.selectVerified")}</span>
+      {/* Layer 0: Compact active-model selector strip */}
+      <section className="rounded-xl border border-light bg-subtle/50 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <label htmlFor="active-ai-model" className="text-body font-medium text-primary">
+              {t("settings.current")}
+            </label>
+            <span className="inline-flex items-center gap-1.5 text-caption text-secondary">
+              <ProgressDot tone={summary.ai_available ? "active" : "idle"} />
+              {summary.ai_available ? t("settings.connected") : t("settings.selectVerified")}
+            </span>
+          </div>
+          <Select
+            id="active-ai-model"
+            aria-label={t("settings.selectProviderModel")}
+            placeholder={t("settings.selectPlaceholder")}
+            triggerClassName="h-9 w-full sm:w-[320px] md:w-[360px] text-body"
+            value={
+              summary.active_provider && summary.active_model_id
+                ? JSON.stringify([summary.active_provider.id, summary.active_model_id])
+                : ""
+            }
+            disabled={settingsQuery.isPending || activate.isPending}
+            onValueChange={(value) => {
+              const [providerId, modelId] = JSON.parse(value) as [string, string];
+              activate.mutate({ providerId, modelId });
+            }}
+          >
+            {summary.providers.map((p) => (
+              <SelectGroup key={p.id}>
+                <SelectLabel>
+                  {`${p.name}${p.connection_verified_at ? "" : ` · ${t("settings.unverified")}`}`}
+                </SelectLabel>
+                {p.models.map((m) => (
+                  <SelectItem
+                    key={m.model_id}
+                    value={JSON.stringify([p.id, m.model_id])}
+                    disabled={!p.connection_verified_at}
+                  >
+                    {p.name} / {m.model_id}
+                    {m.supports_tools ? "" : ` · ${t("settings.chatOnly")}`}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            ))}
+          </Select>
         </div>
-        <Select id="active-ai-model" aria-label={t("settings.selectProviderModel")}
-          placeholder={t("settings.selectPlaceholder")}
-          triggerClassName="h-10 w-full text-body"
-          value={summary.active_provider && summary.active_model_id ? JSON.stringify([summary.active_provider.id, summary.active_model_id]) : ""}
-          disabled={settingsQuery.isPending || activate.isPending}
-          onValueChange={(value) => { const [providerId, modelId] = JSON.parse(value) as [string, string]; activate.mutate({ providerId, modelId }); }}>
-          {summary.providers.map((p) => <SelectGroup key={p.id}>
-            <SelectLabel>{`${p.name}${p.connection_verified_at ? "" : ` · ${t("settings.unverified")}`}`}</SelectLabel>
-            {p.models.map((m) => <SelectItem key={m.model_id} value={JSON.stringify([p.id, m.model_id])} disabled={!p.connection_verified_at}>{p.name} / {m.model_id}{m.supports_tools ? "" : ` · ${t("settings.chatOnly")}`}</SelectItem>)}
-          </SelectGroup>)}
-        </Select>
-        <p className="mt-2 text-caption text-secondary">{t("settings.activeHelp")}</p>
-        {activate.isError && <p role="alert" className="mt-2 text-caption text-danger">{errorMessage(activate.error)}</p>}
+        <p className="mt-2 text-caption text-hint">{t("settings.activeHelp")}</p>
+        {activate.isError && (
+          <p role="alert" className="mt-2 text-caption text-danger">
+            {errorMessage(activate.error)}
+          </p>
+        )}
       </section>
 
-      <section className="flex items-center justify-between gap-4 rounded-lg border border-light px-4 py-3">
-        <div><h4 className="text-body font-medium">{t("settings.planEntryTitle")}</h4>
-          <p className="mt-1 text-caption text-secondary">{t("settings.planEntryHelp")}</p>
-          {planEntry.isError && <p role="alert" className="mt-1 text-caption text-danger">{errorMessage(planEntry.error)}</p>}
+      {/* Layer 1: Full-width collapsible Provider & Model cards */}
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-baseline gap-1.5">
+            <h4 className="text-block-title font-semibold text-primary">{t("settings.manage")}</h4>
+            <span className="text-caption tabular-nums text-hint">({summary.providers.length})</span>
+          </div>
+          <Button
+            variant="secondary"
+            size="compact"
+            className="cursor-pointer duration-150"
+            disabled={addingNew}
+            onClick={() => {
+              setAddingNew(true);
+              setExpandedIds(new Set());
+            }}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              className="h-3.5 w-3.5 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+            {t("settings.addProvider")}
+          </Button>
         </div>
-        <Checkbox aria-label={t("settings.planEntryAria")} checked={preference.data !== "false"}
-          disabled={preference.isPending || preference.isError || planEntry.isPending} onChange={(enabled) => planEntry.mutate(enabled)} />
+
+        {settingsQuery.isPending ? (
+          <div className="rounded-xl border border-light bg-content px-4 py-6">
+            <p className="text-caption text-hint">{t("common.loading")}</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {addingNew && (
+              <ProviderForm
+                key="new"
+                provider={null}
+                expanded={true}
+                onToggleExpand={() => {}}
+                onCancelNew={() => {
+                  setAddingNew(false);
+                  const preferred =
+                    summary.providers.find((p) => p.is_active) ?? summary.providers[0];
+                  if (preferred) setExpandedIds(new Set([preferred.id]));
+                }}
+                onSaved={handleSavedProvider}
+                onChanged={invalidate}
+              />
+            )}
+
+            {summary.providers.map((item) => (
+              <ProviderForm
+                key={item.id}
+                provider={item}
+                activeModelId={item.is_active ? summary.active_model_id : null}
+                expanded={expandedIds.has(item.id)}
+                onToggleExpand={() => toggleExpanded(item.id)}
+                onSaved={handleSavedProvider}
+                onChanged={invalidate}
+              />
+            ))}
+
+            {summary.providers.length === 0 && !addingNew && (
+              <div className="rounded-xl border border-light bg-content">
+                <EmptyState
+                  title={t("settings.noProviders")}
+                  description={t("settings.emptyDescription")}
+                  className="border-0! px-5! py-8!"
+                />
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
-      <section className="rounded-lg border border-light px-4 py-3">
-        <div className="flex items-center justify-between gap-4">
-          <div><label htmlFor="coach-context-timeout" className="text-body font-medium">{t("settings.contextTitle")}</label>
-            <p className="mt-1 text-caption text-secondary">{t("settings.contextHelp")}</p></div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Input id="coach-context-timeout" aria-label={t("settings.contextAria")} className="w-20!" type="number" min={1} max={1440} step={1}
-              value={contextMinutes} disabled={contextSetting.isPending || contextSetting.isError || saveTimeout.isPending} onChange={(e) => setContextMinutes(e.target.value)} />
-            <span className="text-caption text-secondary">{t("settings.minutes")}</span>
-            <Button variant="secondary" size="compact" loading={saveTimeout.isPending} disabled={!validTimeout || contextMinutes === (contextSetting.data ?? "15")} onClick={() => saveTimeout.mutate()}>{t("settings.saveDuration")}</Button>
+      {/* Layer 2: Compact Coach preferences */}
+      <section className="flex flex-col gap-2.5 pt-1">
+        <h4 className="text-block-title font-semibold text-primary">
+          {t("settings.preferencesTitle")}
+        </h4>
+        <div className="divide-y divide-light rounded-xl border border-light bg-content">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div className="min-w-0">
+              <h5 className="text-body font-medium text-primary">{t("settings.planEntryTitle")}</h5>
+              <p className="mt-0.5 text-caption text-secondary">{t("settings.planEntryHelp")}</p>
+              {planEntry.isError && (
+                <p role="alert" className="mt-1 text-caption text-danger">
+                  {errorMessage(planEntry.error)}
+                </p>
+              )}
+            </div>
+            <Checkbox
+              aria-label={t("settings.planEntryAria")}
+              checked={preference.data !== "false"}
+              disabled={preference.isPending || preference.isError || planEntry.isPending}
+              onChange={(enabled) => planEntry.mutate(enabled)}
+            />
+          </div>
+
+          <div className="px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0">
+                <label htmlFor="coach-context-timeout" className="text-body font-medium text-primary">
+                  {t("settings.contextTitle")}
+                </label>
+                <p className="mt-0.5 text-caption text-secondary">{t("settings.contextHelp")}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Input
+                  id="coach-context-timeout"
+                  aria-label={t("settings.contextAria")}
+                  className="w-20! text-right tabular-nums"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  step={1}
+                  value={contextMinutes}
+                  disabled={
+                    contextSetting.isPending || contextSetting.isError || saveTimeout.isPending
+                  }
+                  onChange={(e) => setContextMinutes(e.target.value)}
+                />
+                <span className="text-caption text-secondary">{t("settings.minutes")}</span>
+                <Button
+                  variant="secondary"
+                  size="compact"
+                  loading={saveTimeout.isPending}
+                  disabled={!validTimeout || contextMinutes === (contextSetting.data ?? "15")}
+                  onClick={() => saveTimeout.mutate()}
+                >
+                  {t("settings.saveDuration")}
+                </Button>
+              </div>
+            </div>
+            {!validTimeout && (
+              <p role="alert" className="mt-2 text-caption text-danger">
+                {t("settings.invalidMinutes")}
+              </p>
+            )}
+            {saveTimeout.isError && (
+              <p role="alert" className="mt-2 text-caption text-danger">
+                {errorMessage(saveTimeout.error)}
+              </p>
+            )}
           </div>
         </div>
-        {!validTimeout && <p role="alert" className="mt-2 text-caption text-danger">{t("settings.invalidMinutes")}</p>}
-        {saveTimeout.isError && <p role="alert" className="mt-2 text-caption text-danger">{errorMessage(saveTimeout.error)}</p>}
       </section>
-
-      <div className="flex items-center justify-between gap-3">
-        <h4 className="text-block-title font-semibold">{t("settings.manage")}</h4>
-        <Button variant="ghost" className="cursor-pointer duration-150" onClick={() => setSelection({ kind: "new" })}>
-          <span aria-hidden="true" className="mr-1">+</span>{t("settings.addProvider")}
-        </Button>
-      </div>
-      <div className="flex flex-col items-start gap-4 md:flex-row">
-        {summary.providers.length > 0 && <nav aria-label={t("settings.providers")}
-          className="flex w-full shrink-0 gap-1 overflow-x-auto md:max-h-[360px] md:w-[176px] md:flex-col md:overflow-y-auto">
-            {
-              summary.providers.map((item) => {
-                const isSelected =
-                  selection?.kind === "provider" && selection.id === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => select(item.id)}
-                    aria-current={isSelected ? "true" : undefined}
-                    className={cn(
-                      "flex min-w-[144px] shrink-0 items-start gap-2 rounded-md px-3 py-2.5 text-left md:w-full md:min-w-0",
-                      "cursor-pointer transition-colors duration-150 hover:bg-hover",
-                      isSelected && "bg-focus-surface",
-                    )}
-                  >
-                    {/* 状态点附文字说明（task 5.5），激活态不只靠颜色。 */}
-                    <ProgressDot
-                      tone={item.is_active ? "active" : "idle"}
-                      className="mt-1.5"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body text-primary">
-                        {item.name}
-                      </span>
-                      <span className="block text-caption text-secondary">
-                        {t("settings.providerModels", { count: item.models.length })}{item.is_active ? ` · ${t("settings.active")}` : ""}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })
-            }
-        </nav>}
-
-        <section className="w-full min-w-0 flex-1 overflow-hidden rounded-lg border border-light bg-content">
-          {settingsQuery.isPending ? (
-            <p className="px-4 py-6 text-caption text-hint">{t("common.loading")}</p>
-          ) : selection?.kind === "new" ? (
-            <ProviderForm
-              key="new"
-              provider={null}
-              onSaved={select}
-              onChanged={invalidate}
-            />
-          ) : selected ? (
-            <ProviderForm
-              key={selected.id}
-              provider={selected}
-              onSaved={select}
-              onChanged={invalidate}
-            />
-          ) : (
-            <EmptyState
-              title={t("settings.title")}
-              description={t("settings.emptyDescription")}
-              className="border-0! px-5! py-8!"
-            />
-          )}
-        </section>
-      </div>
     </div>
   );
 }

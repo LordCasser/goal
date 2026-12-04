@@ -252,9 +252,8 @@ describe("AiSettingsPage", () => {
       target: { value: "sk-secret" },
     });
 
-    // 添加模型：填满对话框的三个必填项后保存。
-    fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
-    fireEvent.change(await screen.findByLabelText("模型 ID"), {
+    // 新增供应商已默认内联展开第一条模型行（预填常用默认上下文/最大输出），无需弹窗。
+    fireEvent.change(screen.getByLabelText("模型 ID"), {
       target: { value: "llama3" },
     });
     fireEvent.change(screen.getByLabelText("上下文窗口"), {
@@ -263,9 +262,8 @@ describe("AiSettingsPage", () => {
     fireEvent.change(screen.getByLabelText("最大输出 Token"), {
       target: { value: "2048" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-    // 模型进列表后主按钮解禁。
+    // 模型填写完整后主按钮解禁。
     const save = screen.getByRole("button", { name: "测试并保存" });
     await waitFor(() => expect(asButton(save).disabled).toBe(false));
     fireEvent.click(save);
@@ -287,7 +285,7 @@ it("switches an exact saved provider/model pair independently of editing", async
   mocks.getAiSettings.mockResolvedValue({ ...oneSummary, providers: [provider, second] });
   renderPage();
   await screen.findByLabelText("API 密钥");
-  fireEvent.click(screen.getByRole("button", { name: /Second/ }));
+  fireEvent.click(screen.getByRole("button", { name: "展开供应商 Second" }));
   expect(mocks.setActiveProvider).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("combobox", { name: "当前使用的供应商和模型" }));
   fireEvent.click(await screen.findByRole("option", { name: "Second / other" }));
@@ -354,6 +352,7 @@ it("keeps a header draft after a failed save and blocks testing dirty saved conf
 it("keeps a new blank header quiet until it is edited or blurred", async () => {
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "添加供应商" }));
+  fireEvent.click(screen.getByRole("button", { name: "高级连接与请求头" }));
   fireEvent.click(screen.getByRole("button", { name: "添加请求 Header" }));
   expect(screen.queryByText("Header 名称必须符合 HTTP token 规范。")).toBeNull();
   fireEvent.blur(screen.getByLabelText("Header 名称 1"));
@@ -403,14 +402,14 @@ it("exposes saved-value placeholder and visibility controls", async () => {
 it("collapses automatic connection settings and expands saved custom settings", async () => {
   const firstView = renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "添加供应商" }));
-  const advanced = screen.getByRole("button", { name: "高级连接设置" });
+  const advanced = screen.getByRole("button", { name: "高级连接与请求头" });
   expect(advanced.getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByLabelText("连接方式")).toBeNull();
   firstView.unmount();
 
   mocks.getAiSettings.mockResolvedValue({ ...oneSummary, active_provider: proxyProvider, providers: [proxyProvider] });
   renderPage();
-  const expanded = await screen.findByRole("button", { name: "高级连接设置" });
+  const expanded = await screen.findByRole("button", { name: "高级连接与请求头" });
   expect(expanded.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByLabelText("连接方式")).toBeTruthy();
   expect((screen.getByLabelText("代理地址") as HTMLInputElement).value).toBe("http://proxy.example.com:8080");
@@ -419,7 +418,7 @@ it("collapses automatic connection settings and expands saved custom settings", 
 it("shows proxy input only for proxy mode and validates explicit ports and credentials", async () => {
   mocks.getAiSettings.mockResolvedValue(oneSummary);
   renderPage();
-  fireEvent.click(await screen.findByRole("button", { name: "高级连接设置" }));
+  fireEvent.click(await screen.findByRole("button", { name: "高级连接与请求头" }));
   const mode = screen.getByRole("combobox", { name: "连接方式" });
   fireEvent.click(mode);
   fireEvent.click(await screen.findByRole("option", { name: "指定代理" }));
@@ -461,7 +460,7 @@ it("saves the selected connection mode and drops an old proxy URL for direct mod
   const secondSaved = { ...provider, connection: { mode: "direct" } };
   mocks.saveProvider.mockResolvedValueOnce(firstSaved).mockResolvedValueOnce(secondSaved);
   renderPage();
-  fireEvent.click(await screen.findByRole("button", { name: "高级连接设置" }));
+  fireEvent.click(await screen.findByRole("button", { name: "高级连接与请求头" }));
   const mode = screen.getByRole("combobox", { name: "连接方式" });
   fireEvent.click(mode);
   fireEvent.click(await screen.findByRole("option", { name: "指定代理" }));
@@ -492,14 +491,14 @@ it("translates connection settings when the application language changes", async
   });
   mocks.getAiSettings.mockResolvedValue({ ...oneSummary, active_provider: proxyProvider, providers: [proxyProvider] });
   renderPage();
-  expect(await screen.findByRole("button", { name: "Advanced connection settings" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Advanced connection & headers" })).toBeTruthy();
   expect(screen.getByLabelText("Proxy URL")).toBeTruthy();
 
   await act(async () => {
     applyLocale("zh-CN");
     await Promise.resolve();
   });
-  expect(await screen.findByRole("button", { name: "高级连接设置" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "高级连接与请求头" })).toBeTruthy();
   expect(screen.getByLabelText("代理地址")).toBeTruthy();
 });
 
@@ -515,24 +514,25 @@ it("saves a configurable Coach expiry and rejects invalid minutes", async () => 
   await waitFor(() => expect(mocks.setAppFlag).toHaveBeenCalledWith("ai.context-idle-minutes", "30"));
 });
 
-it("adds a model with optional v0.14.0 per-model API format and base URL overrides", async () => {
+it("adds a model inline with optional per-model API format and base URL overrides", async () => {
   mocks.getAiSettings.mockResolvedValue(oneSummary);
   mocks.saveProvider.mockImplementation(async (cfg) => cfg);
   renderPage();
 
+  // Adding a second model collapses the first model row and opens the new model inline.
   fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
   fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "claude-sonnet-4" } });
   fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "200000" } });
   fireEvent.change(screen.getByLabelText("最大输出 Token"), { target: { value: "8192" } });
+  fireEvent.click(screen.getByRole("button", { name: /单模型协议与地址覆写/ }));
   fireEvent.click(screen.getByLabelText("API 格式覆写（可选）"));
   fireEvent.click(await screen.findByRole("option", { name: "Anthropic Messages" }));
   fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
     target: { value: "https://router.example/anthropic" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-  expect(await screen.findByText(/Anthropic Messages/)).toBeTruthy();
-  expect(screen.getByText(/https:\/\/router\.example\/anthropic/)).toBeTruthy();
+  // Model-level effective endpoint preview reflects the override immediately.
+  expect(screen.getByText(/POST https:\/\/router\.example\/anthropic\/messages/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "测试并保存" }));
   await waitFor(() =>
@@ -557,34 +557,30 @@ it("edits an existing model in place and prevents duplicate model IDs or query-s
   mocks.saveProvider.mockImplementation(async (cfg) => cfg);
   renderPage();
 
-  // Adding a duplicate model ID is rejected inline.
+  // Adding a duplicate model ID is rejected inline and disables save.
   fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
   fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "llama3" } });
-  fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "8192" } });
-  fireEvent.change(screen.getByLabelText("最大输出 Token"), { target: { value: "2048" } });
   expect(screen.getByText("该供应商中已存在相同模型 ID。")).toBeTruthy();
-  expect(asButton(screen.getByRole("button", { name: "保存" })).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(asButton(screen.getByRole("button", { name: "测试并保存" })).disabled).toBe(true);
+  // Remove the duplicate row; remaining single model stays expanded inline.
+  const removeButtons = screen.getAllByRole("button", { name: "移除模型 llama3" });
+  fireEvent.click(removeButtons[1]!);
 
-  // Editing an existing model pre-populates fields and updates it in place.
-  fireEvent.click(screen.getByRole("button", { name: "编辑模型 llama3" }));
   expect(asInput(screen.getByLabelText("模型 ID")).value).toBe("llama3");
   expect(asInput(screen.getByLabelText("上下文窗口")).value).toBe("8192");
 
-  // Query-string base URL override is rejected before saving.
+  // Expand per-model overrides: query-string base URL override is rejected before saving.
+  fireEvent.click(screen.getByRole("button", { name: /单模型协议与地址覆写/ }));
   fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
     target: { value: "https://router.example/v1?api-version=2025" },
   });
-  expect(asButton(screen.getByRole("button", { name: "保存" })).disabled).toBe(true);
+  expect(screen.getByText(/请输入有效的 http\(s\) 地址/)).toBeTruthy();
+  expect(asButton(screen.getByRole("button", { name: "测试并保存" })).disabled).toBe(true);
 
   fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
     target: { value: "https://router.example/v2" },
   });
   fireEvent.change(screen.getByLabelText("上下文窗口"), { target: { value: "32768" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
-
-  expect(await screen.findByText(/32,768/)).toBeTruthy();
-  expect(screen.getByText(/https:\/\/router\.example\/v2/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "测试并保存" }));
   await waitFor(() =>
@@ -602,4 +598,46 @@ it("edits an existing model in place and prevents duplicate model IDs or query-s
       {},
     ),
   );
+});
+
+it("collapses and re-expands provider cards without discarding unsaved drafts and shows live wire preview", async () => {
+  mocks.getAiSettings.mockResolvedValue(oneSummary);
+  renderPage();
+
+  // Live request preview reflects provider endpoint and auth scheme without exposing secrets.
+  const preview = await screen.findByLabelText("实际请求预览");
+  expect(preview.textContent).toContain("POST http://127.0.0.1:11434/v1/chat/completions");
+  expect(preview.textContent).toContain("Authorization: Bearer");
+
+  // Switching protocol updates the preview to Anthropic Messages format live.
+  fireEvent.click(screen.getByLabelText("API 格式"));
+  fireEvent.click(await screen.findByRole("option", { name: "Anthropic Messages" }));
+  expect(screen.getByLabelText("实际请求预览").textContent).toContain("POST http://127.0.0.1:11434/v1/messages");
+  expect(screen.getByLabelText("实际请求预览").textContent).toContain("anthropic-version: 2023-06-01");
+
+  // Type a draft name, collapse the card, then re-expand — unsaved draft stays intact.
+  fireEvent.change(screen.getByLabelText("名称"), { target: { value: "Edited draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "收起供应商 Local runtime" }));
+  expect(screen.queryByLabelText("名称")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "展开供应商 Local runtime" }));
+  expect(asInput(screen.getByLabelText("名称")).value).toBe("Edited draft");
+});
+
+it("displays inherited provider defaults inside per-model overrides and resets cleanly", async () => {
+  mocks.getAiSettings.mockResolvedValue(oneSummary);
+  renderPage();
+
+  fireEvent.click(await screen.findByRole("button", { name: /单模型协议与地址覆写/ }));
+  expect(screen.getByLabelText("API 格式覆写（可选）").textContent).toContain(
+    "继承供应商（OpenAI Chat Completions）",
+  );
+  expect(
+    screen.getByLabelText("API 地址覆写（可选）").getAttribute("placeholder"),
+  ).toContain("http://127.0.0.1:11434/v1");
+
+  fireEvent.change(screen.getByLabelText("API 地址覆写（可选）"), {
+    target: { value: "https://custom.example/v1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "恢复继承" }));
+  expect(asInput(screen.getByLabelText("API 地址覆写（可选）")).value).toBe("");
 });

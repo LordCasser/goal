@@ -1,10 +1,11 @@
 //! Domain-sized tools, rather than an IPC mirror or an unrestricted dispatcher.
 use crate::{
     ai::{
-        actions::{self, Action},
+        actions::{self, Action, CycleAction},
         llm::types::{AgentSkill, ToolCallRecord, ToolDef},
     },
     db::Db,
+    domain::cycle::ProgressCheck,
     error::{AppError, AppResult},
     repository as repo, service,
 };
@@ -83,7 +84,68 @@ pub fn def_propose_settings() -> ToolDef {
 }
 
 pub fn def_get_calendar() -> ToolDef {
-    ToolDef::new("get_calendar","Read day plans, task content, focus schedules, schedule overlaps and capacity in an exact local date range (maximum 62 days). End date is inclusive; calendar may include padding days.",object(json!({"start_date":text(),"end_date":text()}),&["start_date","end_date"]))
+    ToolDef::new("get_calendar","Read saved day plans, task content, focus schedules, schedule overlaps and capacity in an exact local date range (maximum 62 days). End date is inclusive; calendar may include padding days. For pure date/calendar math or W-week lookup (e.g. '3rd week of last month'), use get_month_calendar or get_week_calendar instead.",object(json!({"start_date":text(),"end_date":text()}),&["start_date","end_date"]))
+}
+
+pub fn def_get_month_calendar() -> ToolDef {
+    ToolDef::new(
+        "get_month_calendar",
+        "Compute the full calendar for any month (past, current, or future), split into weeks with 1-based week_of_month, ISO 8601 W-week labels (e.g. 2026-W48), user week_start_day boundaries, in-month day counts, and every day's weekday and relative status. Pass month_offset (-1=last month, 0=this month, +1=next month) OR explicit year and month. Pure read-only calendar lookup; never do mental calendar math for other months.",
+        object(
+            json!({
+                "year": {"type": ["integer", "null"], "minimum": 1900, "maximum": 2200, "description": "Calendar year (e.g. 2026); omit to use current year or month_offset"},
+                "month": {"type": ["integer", "null"], "minimum": 1, "maximum": 12, "description": "Calendar month 1..=12; omit when using month_offset"},
+                "month_offset": {"type": ["integer", "null"], "minimum": -1200, "maximum": 1200, "description": "Relative month offset from today (-1=last month, 0=this month, +1=next month); mutually exclusive with year/month"},
+            }),
+            &[],
+        ),
+    )
+}
+
+pub fn def_get_week_calendar() -> ToolDef {
+    ToolDef::new(
+        "get_week_calendar",
+        "Compute the exact 7-day calendar for any week. Specify at most one selector: iso_week (1..=53, with optional iso_year) for ISO W-week lookup (e.g. W48), week_offset (-1=last week, 0=this week, +1=next week), or any YYYY-MM-DD date inside the target week. Returns ISO W-week, week_starts_on..week_ends_on, week_of_month, and all 7 days with weekdays and days_from_today.",
+        object(
+            json!({
+                "iso_year": {"type": ["integer", "null"], "minimum": 1900, "maximum": 2200, "description": "ISO week-numbering year (only with iso_week; defaults to current ISO year)"},
+                "iso_week": {"type": ["integer", "null"], "minimum": 1, "maximum": 53, "description": "ISO 8601 week number 1..=53 (e.g. 48 for W48)"},
+                "week_offset": {"type": ["integer", "null"], "minimum": -5200, "maximum": 5200, "description": "Relative week offset from today's week (-1=last week, 0=this week, +1=next week)"},
+                "date": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}, {"type":"null"}], "description": "Any YYYY-MM-DD date inside the target week"},
+            }),
+            &[],
+        ),
+    )
+}
+
+pub fn def_calculate_date_offset() -> ToolDef {
+    ToolDef::new(
+        "calculate_date_offset",
+        "Calculate an exact target date by adding or subtracting days, weeks, and/or calendar months from base_date (defaults to today). Clamps month-end dates accurately (including leap years) and returns the target date, weekday, ISO W-week, week_of_month, Goal week_starts_on..week_ends_on, and days_from_today.",
+        object(
+            json!({
+                "base_date": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}, {"type":"null"}], "description": "Starting YYYY-MM-DD date (defaults to today when omitted)"},
+                "add_days": {"type": ["integer", "null"], "minimum": -36500, "maximum": 36500, "description": "Signed days to add (negative goes backward)"},
+                "add_weeks": {"type": ["integer", "null"], "minimum": -5200, "maximum": 5200, "description": "Signed weeks to add (negative goes backward)"},
+                "add_months": {"type": ["integer", "null"], "minimum": -1200, "maximum": 1200, "description": "Signed calendar months to add (negative goes backward)"},
+            }),
+            &[],
+        ),
+    )
+}
+
+pub fn def_calculate_date_diff() -> ToolDef {
+    ToolDef::new(
+        "calculate_date_diff",
+        "Calculate the exact calendar span between start_date and end_date (YYYY-MM-DD): signed days, inclusive days, full weeks + remainder days, Mon-Fri workdays, and weekend days.",
+        object(
+            json!({
+                "start_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Start date YYYY-MM-DD"},
+                "end_date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "End date YYYY-MM-DD"},
+            }),
+            &["start_date", "end_date"],
+        ),
+    )
 }
 
 pub fn def_list_reminders() -> ToolDef {
@@ -127,8 +189,114 @@ pub fn def_propose_cycle_review() -> ToolDef {
     ])
 }
 
+pub fn def_create_long_term_plan() -> ToolDef {
+    ToolDef::new(
+        "create_long_term_plan",
+        "Create a long-term (month-level) planning container immediately (status: \"applied\"). Provide either duration_months (1, 3, or 6 product months starting today) OR custom starts_on with optional ends_on (null means open-ended; starts_on may be a past, today, or future date). Bounds are fixed after creation. Use create_long_term_goal to add goals inside it.",
+        object(
+            json!({
+                "duration_months": {"enum": [1, 3, 6, null], "description": "Preset duration in 28-day product months starting today (mutually exclusive with starts_on/ends_on)"},
+                "starts_on": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}], "description": "Custom local start date YYYY-MM-DD (past, today, or future)"},
+                "ends_on": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}], "description": "Optional custom exclusive end date YYYY-MM-DD; null means no fixed end"},
+                "progress_check": progress_check(),
+                "title": optional_text(),
+                "rationale": text(),
+            }),
+            &["rationale"],
+        ),
+    )
+}
+
+pub fn def_create_weekly_plan() -> ToolDef {
+    ToolDef::new(
+        "create_weekly_plan",
+        "Create (or reuse if already present) a natural calendar week planning container immediately (status: \"applied\"). Accepts any local YYYY-MM-DD date inside the target week (past for backfilling, current, or future) and snaps automatically to the user's week_start_day. Omit date for the current week. Use create_weekly_task to add tasks directly (which also auto-creates the week container).",
+        object(
+            json!({
+                "date": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}], "description": "Any local date YYYY-MM-DD inside the target week (past, current, or future); snaps to week_start_day. Omit for this week."},
+                "parent_id": {"type": ["string","null"], "minLength": 1, "description": "Optional parent long-term cycle ID"},
+                "title": optional_text(),
+                "rationale": text(),
+            }),
+            &["rationale"],
+        ),
+    )
+}
+
+pub fn def_create_daily_plan() -> ToolDef {
+    ToolDef::new(
+        "create_daily_plan",
+        "Create (or reuse if already present) a single-day planning container immediately (status: \"applied\"). Supports past dates (for backfilling unlogged days), today (default when date is omitted), or future dates. Auto-attaches to an existing covering week when parent_id is omitted. Use create_daily_task to add tasks directly (which also auto-creates the day container).",
+        object(
+            json!({
+                "date": {"oneOf": [{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}], "description": "Local calendar date YYYY-MM-DD (past for backfilling, today by default, or future)"},
+                "parent_id": {"type": ["string","null"], "minLength": 1, "description": "Optional parent weekly cycle ID"},
+                "title": optional_text(),
+                "rationale": text(),
+            }),
+            &["rationale"],
+        ),
+    )
+}
+
+pub fn def_start_cycle() -> ToolDef {
+    ToolDef::new(
+        "start_cycle",
+        "Start a planning cycle or focus block immediately (status: \"applied\").",
+        object(
+            json!({
+                "cycle_id": text(),
+                "rationale": text(),
+            }),
+            &["cycle_id", "rationale"],
+        ),
+    )
+}
+
+pub fn def_finish_cycle() -> ToolDef {
+    ToolDef::new(
+        "finish_cycle",
+        "Finish (end) a planning cycle or focus block. Sensitive action: stages an inline user confirmation (status: \"proposed\"). Report it as awaiting confirmation.",
+        object(
+            json!({
+                "cycle_id": text(),
+                "rationale": text(),
+            }),
+            &["cycle_id", "rationale"],
+        ),
+    )
+}
+
+pub fn def_delete_cycle() -> ToolDef {
+    ToolDef::new(
+        "delete_cycle",
+        "Delete a planning cycle or focus block (moves planning containers and descendants to Recycle Bin). Sensitive action: stages an inline user confirmation (status: \"proposed\"). Report it as awaiting confirmation.",
+        object(
+            json!({
+                "cycle_id": text(),
+                "rationale": text(),
+            }),
+            &["cycle_id", "rationale"],
+        ),
+    )
+}
+
+pub fn def_copy_uncompleted_tasks() -> ToolDef {
+    ToolDef::new(
+        "copy_uncompleted_tasks",
+        "Carry unfinished tasks from the immediately preceding week or day into this target cycle immediately (status: \"applied\").",
+        object(
+            json!({
+                "cycle_id": text(),
+                "rationale": text(),
+            }),
+            &["cycle_id", "rationale"],
+        ),
+    )
+}
+
 pub fn def_propose_cycle() -> ToolDef {
-    proposal("propose_cycle","Create a planning container, start/finish/delete a cycle or focus block, or carry unfinished tasks forward. A weekly container holds multiple weekly tasks. Long-term cycles support 1/3/6 product months or custom starts_on with optional ends_on (null means no fixed end). progress_check is independent: null means no reminder; otherwise choose once or repeat. Bounds are fixed after creation. Deletion includes descendants; inspect the impact shown in the approval card.",vec![
+    proposal("propose_cycle","Legacy combined cycle operation tool. Prefer dedicated create_long_term_plan, create_weekly_plan, create_daily_plan, start_cycle, finish_cycle, delete_cycle, or copy_uncompleted_tasks.",vec![
         operation("create",json!({"cycle_type":choice(&["month","week","day"]),"date":optional_text(),"title":optional_text(),"duration_months":{"enum":[1,3,6,null]},"parent_id":optional_text(),"starts_on":optional_date(),"ends_on":optional_date(),"progress_check":progress_check()}),&["cycle_type"]),
         operation("start",json!({"cycle_id":text()}),&["cycle_id"]),
         operation("finish",json!({"cycle_id":text()}),&["cycle_id"]),
@@ -220,6 +388,38 @@ struct ProposalArgs<T> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CreateLongTermPlanArgs {
+    #[serde(default)]
+    duration_months: Option<i64>,
+    #[serde(default)]
+    starts_on: Option<String>,
+    #[serde(default)]
+    ends_on: Option<String>,
+    #[serde(default)]
+    progress_check: Option<ProgressCheck>,
+    #[serde(default)]
+    title: Option<String>,
+    rationale: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateDatedPlanArgs {
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    rationale: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CycleIdRationaleArgs {
+    cycle_id: String,
+    rationale: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +431,46 @@ struct CycleQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CalendarQuery {
+    start_date: String,
+    end_date: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonthCalendarQuery {
+    #[serde(default)]
+    year: Option<i32>,
+    #[serde(default)]
+    month: Option<u32>,
+    #[serde(default)]
+    month_offset: Option<i32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WeekCalendarQuery {
+    #[serde(default)]
+    iso_year: Option<i32>,
+    #[serde(default)]
+    iso_week: Option<u32>,
+    #[serde(default)]
+    week_offset: Option<i64>,
+    #[serde(default)]
+    date: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DateOffsetQuery {
+    #[serde(default)]
+    base_date: Option<String>,
+    #[serde(default)]
+    add_days: Option<i64>,
+    #[serde(default)]
+    add_weeks: Option<i64>,
+    #[serde(default)]
+    add_months: Option<i32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DateDiffQuery {
     start_date: String,
     end_date: String,
 }
@@ -262,6 +502,104 @@ pub fn execute(db: &Db, cycle_id: &str, call: &ToolCallRecord) -> AppResult<Valu
         }};
     }
     match call.name.as_str() {
+        "create_long_term_plan" => {
+            let args: CreateLongTermPlanArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Create {
+                    cycle_type: "month".into(),
+                    date: None,
+                    title: args.title,
+                    duration_months: args.duration_months,
+                    parent_id: None,
+                    starts_on: args.starts_on,
+                    ends_on: args.ends_on,
+                    progress_check: args.progress_check,
+                }),
+                &args.rationale,
+            )
+        }
+        "create_weekly_plan" => {
+            let args: CreateDatedPlanArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Create {
+                    cycle_type: "week".into(),
+                    date: args.date,
+                    title: args.title,
+                    duration_months: None,
+                    parent_id: args.parent_id,
+                    starts_on: None,
+                    ends_on: None,
+                    progress_check: None,
+                }),
+                &args.rationale,
+            )
+        }
+        "create_daily_plan" => {
+            let args: CreateDatedPlanArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Create {
+                    cycle_type: "day".into(),
+                    date: args.date,
+                    title: args.title,
+                    duration_months: None,
+                    parent_id: args.parent_id,
+                    starts_on: None,
+                    ends_on: None,
+                    progress_check: None,
+                }),
+                &args.rationale,
+            )
+        }
+        "start_cycle" => {
+            let args: CycleIdRationaleArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Start {
+                    cycle_id: args.cycle_id,
+                }),
+                &args.rationale,
+            )
+        }
+        "finish_cycle" => {
+            let args: CycleIdRationaleArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Finish {
+                    cycle_id: args.cycle_id,
+                }),
+                &args.rationale,
+            )
+        }
+        "delete_cycle" => {
+            let args: CycleIdRationaleArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::Delete {
+                    cycle_id: args.cycle_id,
+                }),
+                &args.rationale,
+            )
+        }
+        "copy_uncompleted_tasks" => {
+            let args: CycleIdRationaleArgs = parse(call)?;
+            actions::stage(
+                db,
+                cycle_id,
+                Action::Cycle(CycleAction::CopyUncompleted {
+                    cycle_id: args.cycle_id,
+                }),
+                &args.rationale,
+            )
+        }
         "propose_cycle" => stage!(Cycle),
         "propose_focus_block" => stage!(Focus),
         "propose_task_organization" => stage!(Task),
@@ -366,6 +704,58 @@ pub fn execute(db: &Db, cycle_id: &str, call: &ToolCallRecord) -> AppResult<Valu
                 .collect();
             Ok(
                 json!({"total":cycles.len(),"truncated":cycles.len()>100,"cycles":cycles.into_iter().take(100).collect::<Vec<_>>()}),
+            )
+        }
+        "get_month_calendar" => {
+            let args: MonthCalendarQuery = parse(call)?;
+            let week_start_day = {
+                let conn = db.pool().get()?;
+                service::settings::week_start_day_or_default(&conn)? as u32
+            };
+            crate::ai::calendar_calc::month_calendar(
+                crate::domain::calendar::today_local(),
+                week_start_day,
+                args.year,
+                args.month,
+                args.month_offset,
+            )
+        }
+        "get_week_calendar" => {
+            let args: WeekCalendarQuery = parse(call)?;
+            let week_start_day = {
+                let conn = db.pool().get()?;
+                service::settings::week_start_day_or_default(&conn)? as u32
+            };
+            crate::ai::calendar_calc::week_calendar(
+                crate::domain::calendar::today_local(),
+                week_start_day,
+                args.iso_year,
+                args.iso_week,
+                args.week_offset,
+                args.date.as_deref(),
+            )
+        }
+        "calculate_date_offset" => {
+            let args: DateOffsetQuery = parse(call)?;
+            let week_start_day = {
+                let conn = db.pool().get()?;
+                service::settings::week_start_day_or_default(&conn)? as u32
+            };
+            crate::ai::calendar_calc::date_offset(
+                crate::domain::calendar::today_local(),
+                week_start_day,
+                args.base_date.as_deref(),
+                args.add_days,
+                args.add_weeks,
+                args.add_months,
+            )
+        }
+        "calculate_date_diff" => {
+            let args: DateDiffQuery = parse(call)?;
+            crate::ai::calendar_calc::date_diff(
+                crate::domain::calendar::today_local(),
+                &args.start_date,
+                &args.end_date,
             )
         }
         "get_calendar" => {
