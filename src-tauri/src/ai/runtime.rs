@@ -1,27 +1,38 @@
-//! Solaris Agent Rust SDK (`v0.16.0`) runtime integration for Goal's Coach.
+//! Solaris Agent Rust SDK (`v0.20.0`) runtime integration for Goal's Coach.
 //!
 //! Responsibilities:
 //! - Owns a single in-process [`solaris_agent::AgentServer`] backed by per-session
-//!   JSONL journals under `<data_dir>/agent-sessions`.
+//!   Schema v7 JSONL journals under `<data_dir>/agent-sessions` (smoothly rotating
+//!   legacy pre-v7 sessions on upgrade).
 //! - Binds a live [`solaris_agent::SkillLoader`] over `~/.goal/skills` with full
 //!   compatibility for legacy user-edited `SKILL.md` files lacking YAML frontmatter.
-//! - Uses `v0.16.0` (`model-catalog@0.8.0` / `session-service@0.14.0`) decoupled
-//!   tolerant SSE streaming across all three protocols (`chat-completions`,
-//!   `openai-responses`, `anthropic-messages`) and closed 16-reason `invalid-stream`
-//!   structured diagnostics alongside `v0.15.0` 256 KiB tool-call argument integrity
-//!   and 10% context-aware dynamic tool output limits via [`solaris_agent::ContextOptions`].
-//! - Maps multi-protocol providers via `v0.14.0` (`model-catalog@0.6.0`) per-model
-//!   transport overrides (`type` / `auth` / `baseUrl`) under one logical provider ID.
-//! - Routes live model traffic through `v0.13.0` [`solaris_agent::DefaultProtocol`]
-//!   with per-provider [`crate::network::ConnectionSettings`] (`Auto` / `Direct` /
-//!   HTTP(S) `Proxy`) and automatic loopback bypass.
-//! - Enables bounded in-step model retries (`ProfileLimits::model_retry`) and
-//!   bridges `Session::watch` live events (`delta`, `tool`, `tool_progress`,
+//! - Uses `v0.20.0` Pre-1.0 frozen APIs:
+//!   - [`solaris_agent::BindingFallbackPolicy::Fallback`] + active-branch `update_surface`
+//!     so deleting or switching providers preserves open Coach sessions in place.
+//!   - [`solaris_agent::ConversationConfigurePatch`] via `conversations().configure()`
+//!     for zero-ghost-turn idle model switching and non-interruptive queued switching
+//!     while a turn is active, with cross-protocol `route_handoff` native `role: "event"`.
+//!   - [`solaris_agent::AgentServer::model_defaults`] for O(1) zero-secret capability
+//!     lookups and authoritative `activeBinding` as the single source of truth for
+//!     active model and reasoning effort across turns, rewinds, and fallbacks.
+//!   - [`solaris_agent::UsageQuery`] (`usage-statistics@0.4.0`) for confirmed 5D token
+//!     metrics, cache hit rate, and incomplete attempt tracking.
+//!   - [`solaris_agent::PostToInboxOptions`] / `post_to_inbox` and `ConversationHandle`
+//!     five-verb cancellation (`cancel`) + zero-polling `when_idle`.
+//!   - 1M-context adaptive automatic compaction (`background_trigger_ratio: 0.75`,
+//!     `blocking_limit_ratio: 0.95`, unbounded adaptive output cap & decoupled effort,
+//!     single-shot overflow `BlockingCompact` retry, `O(log N)` prefix fitting).
+//!   - Tolerant SSE streaming across all three protocols (`chat-completions`,
+//!     `openai-responses`, `anthropic-messages`) with closed 16-reason `invalid-stream`
+//!     diagnostics, 256 KiB tool-call argument integrity, 10% context-aware dynamic tool
+//!     output limits, and per-model transport overrides (`type` / `auth` / `baseUrl`).
+//! - Routes live model traffic through [`solaris_agent::DefaultProtocol`] with per-provider
+//!   [`crate::network::ConnectionSettings`] (`Auto` / `Direct` / HTTP(S) `Proxy`) and
+//!   automatic loopback bypass.
+//! - Bridges `Session::watch` live events (`delta`, `tool`, `tool_progress`,
 //!   `attempt_retry`, `interaction`, `compaction_started`, `compaction_settled`,
-//!   `usage`, `turn_*`) to Tauri `"agent:stream"` events while preserving Goal's
-//!   SQLite preview/action human-in-the-loop approval invariant.
-//! - Automatic context compaction only (`background_trigger_ratio: 0.75`,
-//!   `blocking_limit_ratio: 0.95`) — no manual compaction trigger is exposed.
+//!   `conversation_binding`, `usage`, `turn_*`) to Tauri `"agent:stream"` events while
+//!   preserving Goal's SQLite preview/action human-in-the-loop approval invariant.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,15 +42,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use solaris_agent::{
     create_agent_server, define_profile, define_tool, parse_skill_markdown, AgentServer,
-    AgentServerOptions, CompactionOptions, CompletionPolicy, ContextOptions, CreateSessionOptions,
-    CustomProxyConfig, DefaultProtocol, DirectiveBehavior, DirectiveOptions, DiscoveredSkill,
-    HumanInteractionOptions, KnowledgeOptions, ModelRetryOptions, ModelStream, ParseSkillOptions,
+    AgentServerOptions, BindingFallbackPolicy, CompactionOptions, CompletionPolicy, ContextOptions,
+    ConversationConfigurePatch, CreateSessionOptions, CustomProxyConfig, DefaultProtocol,
+    DirectiveBehavior, DirectiveOptions, DiscoveredSkill, HumanInteractionOptions,
+    KnowledgeOptions, ModelRetryOptions, ModelStream, ParseSkillOptions, PostToInboxOptions,
     ProfileDefinition, ProfileLimits, ProfileModelsOptions, ProfileOptions, Protocol, ProxyConfig,
     RetentionPolicy, Session, SidebandToolsMode, SkillDefinition, SkillDisclosureMode,
     SkillDiscoveryDiagnostic, SkillLoader, SkillLoaderOptions, SkillWatchOptions, StorageLayout,
     StorageLockScope, ToolContext, ToolDefinition, ToolDelivery, ToolDiscoveryMode,
     ToolFactsByRefsOptions, ToolOptions, ToolPoolConfig, ToolSchedulingOptions,
-    UpdateMetadataOptions, UpdateSurfacePatch,
+    UpdateMetadataOptions, UpdateSurfacePatch, UsageQuery, SESSION_SCHEMA_VERSION,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -239,6 +251,10 @@ pub struct UsageView {
     pub cache_read: u64,
     pub cache_write: u64,
     pub reasoning: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_rate: Option<f64>,
+    #[serde(default)]
+    pub incomplete_attempts: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,7 +475,8 @@ impl GoalAgentRuntime {
             .with_lock_scope(StorageLockScope::Session)
             .with_default_profile_id("coach")
             .with_skill_loader(skill_loader)
-            .with_workspace_instructions(workspace_instructions);
+            .with_workspace_instructions(workspace_instructions)
+            .with_binding_fallback(BindingFallbackPolicy::Fallback);
         opts.registered_tools = registered_tools;
         opts.protocol = match protocol {
             Some(custom) => Some(custom),
@@ -528,8 +545,9 @@ impl GoalAgentRuntime {
         let update_res = match self.server.update_surface(patch).await {
             Ok(_) => Ok(()),
             Err(err) => {
-                // If an open session still references a model/provider the user just deleted,
-                // close the stale handle so the updated provider surface applies cleanly.
+                // With `BindingFallbackPolicy::Fallback`, retiring a model/provider falls back
+                // open sessions in place. Keep reset only as a last-resort safety net for rare
+                // structural conflicts.
                 crate::logging::warn(
                     LOG_MODULE,
                     &format!("update_surface needed session reset: {}", err.code),
@@ -548,21 +566,25 @@ impl GoalAgentRuntime {
         };
         update_res?;
 
-        // Reconcile the open idle session's active model binding immediately (binding-only
-        // followUp produces zero ghost turns in Solaris >= v0.12.0) so ContextWindow reflects
-        // the newly chosen model right away.
+        // Reconcile the open session's model binding via Solaris v0.20.0 `configure()`:
+        // - `idle`: updates `activeBinding` in place + safePoint with zero ghost turns.
+        // - `active`: queues a non-interruptive config steer without aborting in-flight tools.
+        // - `paused`: updates silently in place without unsolicited wake.
         if default_model != UNCONFIGURED_MODEL_KEY {
-            let active_idle = {
+            let needs_configure = {
                 let guard = self.active.lock().await;
                 guard.as_ref().and_then(|h| {
-                    if is_session_busy(&h.session) {
-                        return None;
-                    }
                     let bound = h
                         .session
-                        .context_budget(Some("main"))
+                        .activity(Some("main"))
                         .ok()
-                        .and_then(|b| b["model"].as_str().map(str::to_owned));
+                        .and_then(|a| a["model"].as_str().map(str::to_owned))
+                        .or_else(|| {
+                            h.session
+                                .context_budget(Some("main"))
+                                .ok()
+                                .and_then(|b| b["model"].as_str().map(str::to_owned))
+                        });
                     if bound.as_deref() != Some(default_model.as_str()) {
                         Some((
                             h.session_id.clone(),
@@ -574,18 +596,18 @@ impl GoalAgentRuntime {
                     }
                 })
             };
-            if let Some((sid, session, revision)) = active_idle {
-                if session
-                    .directive(
-                        "followUp",
-                        vec![DirectiveBehavior::Model(default_model).to_json()],
-                        DirectiveOptions::new(),
-                    )
-                    .await
-                    .is_ok()
-                {
-                    let rev = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    self.sink.emit_conversation_updated(&sid, rev);
+            if let Some((sid, session, revision)) = needs_configure {
+                if let Ok(Some(handle)) = session.conversations().get("main") {
+                    if let Ok(cfg_res) = handle
+                        .configure(ConversationConfigurePatch::new().with_model(default_model))
+                        .await
+                    {
+                        if cfg_res["applied"].as_str() == Some("immediate") {
+                            let rev =
+                                revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            self.sink.emit_conversation_updated(&sid, rev);
+                        }
+                    }
                 }
             }
         }
@@ -694,6 +716,15 @@ impl GoalAgentRuntime {
                             None
                         }
                     }
+                    Err(err) if err.code == "session-schema-unsupported" => {
+                        crate::logging::info(
+                            LOG_MODULE,
+                            &format!(
+                                "Legacy Coach session {sid} uses an unsupported schema; rotating to Schema v{SESSION_SCHEMA_VERSION}"
+                            ),
+                        );
+                        None
+                    }
                     Err(_) => None,
                 }
             } else {
@@ -781,17 +812,9 @@ impl GoalAgentRuntime {
             let mut guard = self.active.lock().await;
             if let Some(handle) = guard.take() {
                 handle.abort_watch();
-                let _ = handle
-                    .session
-                    .directive(
-                        "cancel",
-                        vec![],
-                        DirectiveOptions {
-                            cancel_running_tools: true,
-                            ..DirectiveOptions::new()
-                        },
-                    )
-                    .await;
+                if let Ok(Some(conv)) = handle.session.conversations().get("main") {
+                    let _ = conv.cancel(true, None).await;
+                }
                 handle.session.close().await;
                 Some(handle.session_id)
             } else {
@@ -923,22 +946,14 @@ impl GoalAgentRuntime {
         let (sid, session, compacting, revision) = self.ensure_active_session(true).await?;
 
         // When the user submits a correction while a turn (or `ask_user` prompt) is still
-        // in flight, atomically cancel the active turn first — aborting the in-flight model
-        // stream, closing running tools with paired receipts, cancelling pending HITL, and
-        // recording a safe point — before updating TurnContext and starting the new turn.
+        // in flight, atomically cancel the active turn via v0.20.0 `ConversationHandle::cancel`
+        // (aborting in-flight stream/compaction, closing running tools with paired receipts,
+        // cancelling pending HITL, reclaiming queued inputs, and committing a safe point)
+        // before refreshing TurnContext and starting the fresh turn.
         if interrupt && is_session_busy(&session) {
-            session
-                .directive(
-                    "cancel",
-                    vec![],
-                    DirectiveOptions {
-                        cancel_running_tools: true,
-                        reclaim_queued_inputs: Some(true),
-                        ..DirectiveOptions::new()
-                    },
-                )
-                .await
-                .map_err(map_solaris_error)?;
+            if let Ok(Some(conv)) = session.conversations().get("main") {
+                conv.cancel(true, None).await.map_err(map_solaris_error)?;
+            }
         }
 
         // Update live TurnContext + durable session metadata so tools see the focused target.
@@ -1000,10 +1015,8 @@ impl GoalAgentRuntime {
         let _ = self.persist_session_pointer(&sid, now);
         let turn_id = directive_res["turnId"].as_str().map(str::to_owned);
 
-        // Persist exact turn -> pre-turn safePoint mapping and active_effort in session metadata.
-        let mut meta_update = json!({
-            "active_effort": normalized_effort.map(Value::String).unwrap_or(Value::Null),
-        });
+        // Persist exact turn -> pre-turn safePoint mapping in session metadata.
+        // Active effort is authoritatively owned by Solaris `conversation:main.activeBinding`.
         if let (Some(ref tid), Some(ref pid)) = (&turn_id, &pre_turn_point_id) {
             let existing_meta = read_session_metadata(&session);
             let mut map = read_stored_rewind_points(&existing_meta);
@@ -1015,11 +1028,13 @@ impl GoalAgentRuntime {
                     break;
                 }
             }
-            meta_update["turn_rewind_points"] = json!(map);
+            let _ = session
+                .update_metadata(
+                    json!({ "turn_rewind_points": map }),
+                    UpdateMetadataOptions::default(),
+                )
+                .await;
         }
-        let _ = session
-            .update_metadata(meta_update, UpdateMetadataOptions::default())
-            .await;
 
         let rev = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let view = self.project_view(&sid, &session, &compacting, &revision)?;
@@ -1128,16 +1143,9 @@ impl GoalAgentRuntime {
         let revision = Arc::clone(&handle.revision);
         drop(guard);
 
-        let _ = session
-            .directive(
-                "cancel",
-                vec![],
-                DirectiveOptions {
-                    cancel_running_tools: true,
-                    ..DirectiveOptions::new()
-                },
-            )
-            .await;
+        if let Ok(Some(conv)) = session.conversations().get("main") {
+            let _ = conv.cancel(true, None).await;
+        }
         let rev = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.sink.emit_conversation_updated(&sid, rev);
         Ok(())
@@ -1264,14 +1272,14 @@ impl GoalAgentRuntime {
         let revision = Arc::clone(&handle.revision);
         drop(guard);
 
-        let mut opts = solaris_agent::PostEventOptions::new("approval_decision", receipt_text);
+        let mut opts = PostToInboxOptions::new("approval_decision", receipt_text);
         opts.conversation_id = Some("main".into());
         opts.data = Some(receipt_data.clone());
         opts.wake = Some("never".into());
-        if let Err(err) = session.post_event(opts).await {
+        if let Err(err) = session.post_to_inbox(opts).await {
             crate::logging::warn(
                 LOG_MODULE,
-                &format!("failed to post approval_decision event: {}", err.code),
+                &format!("failed to post approval_decision to inbox: {}", err.code),
             );
         }
 
@@ -1391,9 +1399,6 @@ impl GoalAgentRuntime {
             let role = msg["role"].as_str().unwrap_or_default();
             let tid = msg["turnId"].as_str().unwrap_or_default().to_owned();
             if role == "user" && !tid.is_empty() {
-                if msg.get("synthetic").and_then(Value::as_bool) == Some(true) {
-                    continue;
-                }
                 let raw_text = msg["content"].as_str().unwrap_or_default();
                 let (clean, refs) = unwrap_user_turn_message_with_refs(raw_text);
                 if (!clean.is_empty() || !refs.is_empty()) && !turn_user_prompts.contains_key(&tid)
@@ -1434,10 +1439,6 @@ impl GoalAgentRuntime {
 
             match role {
                 "user" => {
-                    // Skip synthetic internal notices / inbox deliveries from rendering as user bubbles.
-                    if msg.get("synthetic").and_then(Value::as_bool) == Some(true) {
-                        continue;
-                    }
                     let raw = msg["content"].as_str().unwrap_or_default();
                     let (clean, refs) = unwrap_user_turn_message_with_refs(raw);
                     if clean.trim().is_empty() && refs.is_empty() {
@@ -1539,9 +1540,6 @@ impl GoalAgentRuntime {
                     let raw_content = msg["content"].as_str().unwrap_or("");
                     let result_val: Value = serde_json::from_str(raw_content)
                         .unwrap_or_else(|_| json!({ "text": raw_content }));
-                    if name == "conversation_inbox_delivery" {
-                        continue;
-                    }
                     let fact = facts_by_ref.get(&call_ref);
                     messages.push(MessageView {
                         id: format!("{sid}-tr-{index}"),
@@ -1560,6 +1558,10 @@ impl GoalAgentRuntime {
                     });
                     seq_num += 1;
                 }
+                // Schema v7 native `role: "event"` records (inbox deliveries, route handoffs,
+                // compaction anchors, etc.) are internal runtime context; approval receipts are
+                // projected chronologically from Goal's localized `approval_receipts` metadata.
+                "event" => {}
                 _ => {}
             }
 
@@ -1641,40 +1643,60 @@ impl GoalAgentRuntime {
             }
         });
 
-        let usage = session.usage(Some("main"), None).ok().map(|u| {
-            let tokens = u
-                .pointer("/totals/tokens")
-                .or_else(|| u.get("totals"))
-                .unwrap_or(&u);
-            UsageView {
-                input: tokens["input"].as_u64().unwrap_or(0),
-                output: tokens["output"].as_u64().unwrap_or(0),
-                cache_read: tokens["cacheRead"].as_u64().unwrap_or(0),
-                cache_write: tokens["cacheWrite"].as_u64().unwrap_or(0),
-                reasoning: tokens["reasoning"].as_u64().unwrap_or(0),
-            }
-        });
+        let usage = session
+            .usage_query(UsageQuery::new().with_conversation_id("main"))
+            .ok()
+            .map(|u| {
+                let totals = u.get("totals").unwrap_or(&u);
+                let tokens = totals.get("tokens").unwrap_or(totals);
+                let cache_hit_rate = totals
+                    .pointer("/cache/hitRate")
+                    .and_then(Value::as_f64)
+                    .filter(|r| r.is_finite());
+                let incomplete_attempts = totals["incompleteAttempts"].as_u64().unwrap_or(0);
+                UsageView {
+                    input: extract_usage_metric(tokens, "input"),
+                    output: extract_usage_metric(tokens, "output"),
+                    cache_read: extract_usage_metric(tokens, "cacheRead"),
+                    cache_write: extract_usage_metric(tokens, "cacheWrite"),
+                    reasoning: extract_usage_metric(tokens, "reasoning"),
+                    cache_hit_rate,
+                    incomplete_attempts,
+                }
+            });
 
         let last_error = session
             .turns(Some("main"))
             .ok()
             .and_then(|turns| turns.into_iter().next_back().and_then(|last| format_turn_error(&last)));
 
+        // O(1) generation-cached zero-secret capability snapshot from Solaris v0.20.0.
+        let model_defaults = self.server.model_defaults();
         let active_model = self
             .store
             .resolve_active_model()
             .filter(|(p, _)| p.connection_verified_at.is_some())
-            .map(|(p, m)| ActiveModelView {
-                model_key: format!("{}/{}", p.id, m.model_id),
-                provider_id: p.id,
-                provider_name: p.name,
-                model_id: m.model_id,
-                supports_tools: m.supports_tools,
-                available_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            .map(|(p, m)| {
+                let model_key = format!("{}/{}", p.id, m.model_id);
+                let available_efforts = model_defaults
+                    .models
+                    .get(&model_key)
+                    .map(|cap| cap.reasoning_efforts.clone())
+                    .unwrap_or_default();
+                ActiveModelView {
+                    model_key,
+                    provider_id: p.id,
+                    provider_name: p.name,
+                    model_id: m.model_id,
+                    supports_tools: m.supports_tools,
+                    available_efforts,
+                }
             });
 
-        let active_effort = session_meta["active_effort"]
-            .as_str()
+        // Authoritative effective effort from `conversation:main.activeBinding` via `activity()`.
+        let active_effort = activity
+            .as_ref()
+            .and_then(|a| a["effort"].as_str())
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
 
@@ -1746,6 +1768,19 @@ fn spawn_watch_bridge(
                     }
                     "compaction_settled" => {
                         compacting.store(false, std::sync::atomic::Ordering::Relaxed);
+                        if ev["status"].as_str() == Some("committed") {
+                            let rev =
+                                revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            sink.emit_stream(ev);
+                            sink.emit_conversation_updated(&session_id, rev);
+                            continue;
+                        }
+                    }
+                    "conversation_binding" => {
+                        let rev = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        sink.emit_stream(ev);
+                        sink.emit_conversation_updated(&session_id, rev);
+                        continue;
                     }
                     "interaction" => {
                         if let Ok(conn) = db.pool().get() {
@@ -2190,6 +2225,9 @@ fn build_profiles(default_model: &str, providers: &[Value]) -> AppResult<Vec<Pro
             blocking_limit_ratio: Some(0.95),
             model: None,
             tools_mode: Some(SidebandToolsMode::Inherit),
+            // Leave `max_output_tokens` and `effort` unset so Solaris v0.18.0+
+            // computes the 1M-safe adaptive ceiling and decouples compaction effort.
+            ..CompactionOptions::default()
         }),
         recall_synthesis: Some(true),
         ..ContextOptions::default()
@@ -2871,6 +2909,15 @@ fn format_turn_error(turn: &Value) -> Option<String> {
     Some(code.to_owned())
 }
 
+fn extract_usage_metric(tokens: &Value, key: &str) -> u64 {
+    let field = &tokens[key];
+    field
+        .get("observed")
+        .and_then(Value::as_u64)
+        .or_else(|| field.as_u64())
+        .unwrap_or(0)
+}
+
 fn map_solaris_error(err: solaris_agent::Error) -> AppError {
     match err.code.as_str() {
         "no-active-provider" => AppError::validation(
@@ -2888,6 +2935,38 @@ fn map_solaris_error(err: solaris_agent::Error) -> AppError {
         "unsupported-proxy" => AppError::validation(
             "unsupported_proxy",
             "Coach supports HTTP/HTTPS proxies only; SOCKS5 proxies are not supported by the runtime.",
+        ),
+        "effort-not-allowed" => AppError::validation(
+            "effort_not_allowed",
+            "The selected reasoning effort is not supported by the active model.",
+        ),
+        "model-not-allowed" => AppError::validation(
+            "model_not_allowed",
+            "The selected AI model is not available in the active configuration.",
+        ),
+        "invalid-sampling" => AppError::validation(
+            "invalid_sampling",
+            "Model output limit configuration exceeds the active model capability.",
+        ),
+        "context-overflow" => AppError::validation(
+            "context_overflow",
+            "This conversation exceeds the active model's context window. Start a new Coach session or switch to a larger-context model.",
+        ),
+        "session-schema-unsupported" => AppError::conflict(
+            "session_schema_unsupported",
+            "This Coach session uses an older storage format. Start a new Coach session.",
+        ),
+        "implementation-incompatible" => AppError::conflict(
+            "implementation_incompatible",
+            "This historical branch references a retired configuration and cannot be restored.",
+        ),
+        "session-token-quota-reached" => AppError::conflict(
+            "session_token_quota_reached",
+            "This Coach session reached its token quota.",
+        ),
+        "conversation-closed" | "target-closed" => AppError::conflict(
+            "conversation_closed",
+            "This Coach conversation has been closed. Start a new Coach session.",
         ),
         other => AppError::Internal(format!("Agent runtime error ({other})")),
     }
@@ -5180,5 +5259,359 @@ mod tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn solaris_v020_binding_fallback_configure_model_defaults_and_usage_v04() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_at(&dir.path().join("test.db")).unwrap();
+        let store = ProviderStore::load(dir.path()).unwrap();
+        let credentials = Credentials::with_test_headers();
+
+        let prov_a = store
+            .add(ProviderConfig {
+                id: String::new(),
+                name: "OpenAI Compat".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_format: ApiFormat::OpenaiChatCompletions,
+                connection: Default::default(),
+                extra_headers: vec![],
+                models: vec![
+                    ModelConfig {
+                        model_id: "model-a".into(),
+                        context_window: 32_768,
+                        max_output_tokens: 4_096,
+                        input_types: vec![InputType::Text],
+                        output_types: vec![crate::providers::config::OutputType::Text],
+                        supports_tools: true,
+                        api_format: None,
+                        base_url: None,
+                    },
+                    ModelConfig {
+                        model_id: "model-b".into(),
+                        context_window: 128_000,
+                        max_output_tokens: 8_192,
+                        input_types: vec![InputType::Text],
+                        output_types: vec![crate::providers::config::OutputType::Text],
+                        supports_tools: true,
+                        api_format: None,
+                        base_url: None,
+                    },
+                ],
+                created_at: 0,
+                archived: false,
+                connection_verified_at: Some(1_700_000_000_000),
+            })
+            .unwrap();
+        let prov_b = store
+            .add(ProviderConfig {
+                id: String::new(),
+                name: "Anthropic Backup".into(),
+                base_url: "http://127.0.0.1:11435".into(),
+                api_format: ApiFormat::AnthropicMessages,
+                connection: Default::default(),
+                extra_headers: vec![],
+                models: vec![ModelConfig {
+                    model_id: "claude-sonnet".into(),
+                    context_window: 200_000,
+                    max_output_tokens: 8_192,
+                    input_types: vec![InputType::Text],
+                    output_types: vec![crate::providers::config::OutputType::Text],
+                    supports_tools: true,
+                    api_format: None,
+                    base_url: None,
+                }],
+                created_at: 0,
+                archived: false,
+                connection_verified_at: Some(1_700_000_000_000),
+            })
+            .unwrap();
+        store.set_active_model(&prov_a.id, "model-a").unwrap();
+
+        let protocol = ScriptedProtocol::new(vec![
+            // Turn 1 Step 1: tool call under OpenAI Chat Completions
+            vec![json!({
+                "type": "result",
+                "stop": "tools",
+                "text": "",
+                "toolCalls": [{
+                    "id": "call_v20_1",
+                    "name": "list_cycles",
+                    "arguments": "{}"
+                }],
+                "usage": {"input": 100, "output": 20, "cacheRead": 40},
+                "finalFields": ["input", "output", "cacheRead"]
+            })],
+            // Turn 1 Step 2: reply with cache read hit
+            vec![
+                json!({"type": "delta", "kind": "text", "text": "Turn 1 complete."}),
+                json!({
+                    "type": "result",
+                    "stop": "stop",
+                    "text": "Turn 1 complete.",
+                    "blocks": [{"type": "text", "text": "Turn 1 complete."}],
+                    "usage": {"input": 100, "output": 20, "cacheRead": 40},
+                    "finalFields": ["input", "output", "cacheRead"]
+                }),
+            ],
+            // Turn 2: reply after post_to_inbox approval receipt (medium effort)
+            vec![
+                json!({"type": "delta", "kind": "text", "text": "Turn 2 complete."}),
+                json!({
+                    "type": "result",
+                    "stop": "stop",
+                    "text": "Turn 2 complete.",
+                    "blocks": [{"type": "text", "text": "Turn 2 complete."}],
+                    "usage": {"input": 50, "output": 10, "cacheRead": 20},
+                    "finalFields": ["input", "output", "cacheRead"]
+                }),
+            ],
+            // Turn 3: reply after cross-protocol fallback to Anthropic Messages
+            vec![
+                json!({"type": "delta", "kind": "text", "text": "Switched cleanly to Anthropic."}),
+                json!({
+                    "type": "result",
+                    "stop": "stop",
+                    "text": "Switched cleanly to Anthropic.",
+                    "blocks": [{"type": "text", "text": "Switched cleanly to Anthropic."}],
+                    "usage": {"input": 60, "output": 15, "cacheRead": 30},
+                    "finalFields": ["input", "output", "cacheRead"]
+                }),
+            ],
+        ]);
+
+        let sink = RecordingSink::new();
+        let runtime = GoalAgentRuntime::new(
+            db,
+            store.clone(),
+            credentials,
+            dir.path().join("agent-sessions"),
+            None,
+            Arc::clone(&sink) as Arc<dyn RuntimeEventSink>,
+            Some(protocol),
+        )
+        .unwrap();
+
+        // 1. O(1) zero-secret `server.model_defaults()` feeds `available_efforts`.
+        let defaults = runtime.server.model_defaults();
+        let model_a_key = format!("{}/model-a", prov_a.id);
+        assert_eq!(
+            defaults
+                .profiles
+                .get("coach")
+                .map(|p| p.default_model.as_str()),
+            Some(model_a_key.as_str())
+        );
+
+        let initial = runtime.start_conversation().await.unwrap();
+        let original_sid = initial.id.clone();
+        assert_eq!(
+            initial
+                .active_model
+                .as_ref()
+                .map(|m| m.available_efforts.clone()),
+            Some(vec!["low".into(), "medium".into(), "high".into()])
+        );
+
+        // 2. Turn 1 (effort="high") + usage-statistics@0.4.0 confirmed metrics + cache hit rate.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "Check cycles",
+                Some("high".into()),
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+
+        let after_t1 = runtime.get_conversation().await.unwrap().unwrap();
+        let usage = after_t1.usage.as_ref().expect("usage-statistics@0.4.0 present");
+        assert_eq!(usage.input, 200);
+        assert_eq!(usage.output, 40);
+        assert_eq!(usage.cache_read, 80);
+        assert_eq!(usage.incomplete_attempts, 0);
+        let hit_rate = usage.cache_hit_rate.expect("confirmed cache hit rate");
+        assert!((hit_rate - 0.4).abs() < 0.001, "hit_rate={hit_rate}");
+        assert_eq!(after_t1.active_effort.as_deref(), Some("high"));
+
+        // 3. `post_to_inbox` approval receipt delivers as Schema v7 native `role: "event"` (no duplicate bubble).
+        runtime
+            .record_approval_receipt("Approved change", json!({"decision": "applied"}))
+            .await;
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "Second message",
+                Some("medium".into()),
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+
+        let after_t2 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(after_t2.active_effort.as_deref(), Some("medium"));
+        let user_msgs: Vec<&str> = after_t2
+            .messages
+            .iter()
+            .filter(|m| m.message_type == "user")
+            .filter_map(|m| m.payload["text"].as_str())
+            .collect();
+        assert_eq!(user_msgs, vec!["Check cycles", "Second message"]);
+        assert!(after_t2
+            .messages
+            .iter()
+            .any(|m| m.payload["name"].as_str() == Some("approval_decision")));
+
+        // 4. Rewind to Turn 2's pre-turn safe point -> authoritative `activeBinding.effort` reverts to "high".
+        let t2_rewind_point = after_t2
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.message_type == "model_text")
+            .and_then(|m| m.payload["rewind_point_id"].as_str())
+            .expect("turn 2 rewind point")
+            .to_owned();
+        runtime
+            .rewind_turn(&t2_rewind_point, None, None, None, Vec::new())
+            .await
+            .unwrap();
+        let after_rewind = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            after_rewind.active_effort.as_deref(),
+            Some("high"),
+            "active_effort must authoritatively revert from Solaris activeBinding on rewind"
+        );
+
+        // 5. Switch active model to model-b -> v0.20.0 `configure()` updates in place with zero ghost turns.
+        let msg_count = after_rewind.messages.len();
+        store.set_active_model(&prov_a.id, "model-b").unwrap();
+        runtime.sync_surface().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let after_cfg = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(after_cfg.id, original_sid);
+        assert_eq!(after_cfg.messages.len(), msg_count);
+        assert_eq!(
+            after_cfg.context_budget.as_ref().map(|b| b.context_tokens),
+            Some(128_000)
+        );
+        assert!(sink.events().iter().any(|ev| {
+            ev["type"].as_str() == Some("conversation_binding")
+                && ev["model"].as_str() == Some(format!("{}/model-b", prov_a.id).as_str())
+        }));
+
+        // 6. Delete Provider A completely and activate Provider B (Anthropic) while session stays open:
+        //    `BindingFallbackPolicy::Fallback` keeps the exact same session open, preserves history,
+        //    falls back activeBinding in place, emits `conversation_binding` with `fallbackReason`,
+        //    and seamlessly continues across protocols with `route_handoff`.
+        store.delete(&prov_a.id).unwrap();
+        store.set_active_model(&prov_b.id, "claude-sonnet").unwrap();
+        runtime.sync_surface().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        let after_fallback = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            after_fallback.id, original_sid,
+            "BindingFallbackPolicy::Fallback must preserve open session without resetting it"
+        );
+        assert_eq!(after_fallback.messages.len(), msg_count);
+        assert_eq!(
+            after_fallback.context_budget.as_ref().map(|b| b.context_tokens),
+            Some(200_000)
+        );
+        let claude_key = format!("{}/claude-sonnet", prov_b.id);
+        assert!(sink.events().iter().any(|ev| {
+            ev["type"].as_str() == Some("conversation_binding")
+                && ev["model"].as_str() == Some(claude_key.as_str())
+        }));
+
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "Continue after provider swap",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let final_view = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(final_view.id, original_sid);
+        assert_eq!(final_view.last_error, None);
+        assert!(final_view.messages.iter().any(|m| {
+            m.message_type == "model_text"
+                && m.payload["text"].as_str() == Some("Switched cleanly to Anthropic.")
+        }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn legacy_v6_session_gracefully_rotates_to_schema_v7() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_at(&dir.path().join("test.db")).unwrap();
+        let store = ProviderStore::load(dir.path()).unwrap();
+        let credentials = Credentials::with_test_headers();
+        let sessions_dir = dir.path().join("agent-sessions");
+
+        // Plant a legacy Schema v6 session directory + SQLite pointer as an upgrading Goal user would have.
+        let legacy_sid = "legacy-v6-sess";
+        let legacy_dir = sessions_dir.join(legacy_sid);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_line = json!({
+            "version": 1,
+            "seq": 1,
+            "changes": [{
+                "id": "session:meta",
+                "value": {
+                    "sessionId": legacy_sid,
+                    "schemaVersion": 6,
+                    "createdAt": "2026-12-01T00:00:00.000Z",
+                    "updatedAt": "2026-12-01T00:00:00.000Z",
+                    "foregroundConversationId": "main",
+                    "rootProfileId": "coach"
+                }
+            }]
+        });
+        std::fs::write(
+            legacy_dir.join("journal.jsonl"),
+            format!("{legacy_line}\n"),
+        )
+        .unwrap();
+        {
+            let conn = db.pool().get().unwrap();
+            settings_repo::set(&conn, KEY_ACTIVE_SESSION_ID, legacy_sid).unwrap();
+            settings_repo::set(&conn, KEY_ACTIVE_SESSION_LAST_ACTIVE_AT, &now_ms().to_string())
+                .unwrap();
+        }
+
+        let sink = RecordingSink::new();
+        let runtime = GoalAgentRuntime::new(
+            db.clone(),
+            store,
+            credentials,
+            sessions_dir,
+            None,
+            Arc::clone(&sink) as Arc<dyn RuntimeEventSink>,
+            Some(ScriptedProtocol::new(vec![])),
+        )
+        .unwrap();
+
+        // Opening Coach must gracefully rotate past `409 session-schema-unsupported` into a fresh Schema v7 session.
+        let rotated = runtime.start_conversation().await.unwrap();
+        assert_ne!(rotated.id, legacy_sid);
+        assert!(rotated.messages.is_empty());
+        assert_eq!(SESSION_SCHEMA_VERSION, 7);
+
+        let conn = db.pool().get().unwrap();
+        assert_eq!(
+            settings_repo::get(&conn, KEY_ACTIVE_SESSION_ID).unwrap().as_deref(),
+            Some(rotated.id.as_str())
+        );
     }
 }

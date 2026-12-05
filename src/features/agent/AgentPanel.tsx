@@ -864,6 +864,7 @@ export function AgentPanel({
         ratio: rawBudget.ratio,
         compacting: compactingNow,
         cacheReadTokens: conversation.data?.usage?.cache_read,
+        cacheHitRate: conversation.data?.usage?.cache_hit_rate,
         idleMinutes,
       }
     : null;
@@ -996,8 +997,13 @@ export function AgentPanel({
                         nearLimitHint: translate("agent.context.nearLimitHint"),
                         idleResetHint: (minutes) =>
                           translate("agent.context.idleResetHint", { minutes }),
-                        cacheReadNote: (tokens) =>
-                          translate("agent.context.cacheReadNote", { tokens }),
+                        cacheReadNote: (tokens, hitRate) =>
+                          hitRate
+                            ? translate("agent.context.cacheReadWithRateNote", {
+                                tokens,
+                                rate: hitRate,
+                              })
+                            : translate("agent.context.cacheReadNote", { tokens }),
                       }}
                     />
                   </RadixPopover.Content>

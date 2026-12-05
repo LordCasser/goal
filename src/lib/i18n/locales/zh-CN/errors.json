@@ -129,5 +129,13 @@
   "later_source_required": "此项已移出稍后列表，请刷新后重试。",
   "later_target_required": "请为此项选择一个长期周期。",
   "later_target_type_mismatch": "请选择与此项层级一致的计划。",
-  "later_target_unavailable": "目标计划已归档，请先恢复该计划。"
+  "later_target_unavailable": "目标计划已归档，请先恢复该计划。",
+  "effort_not_allowed": "当前模型不支持所选思考深度。",
+  "model_not_allowed": "当前配置中不可使用所选 AI 模型。",
+  "invalid_sampling": "模型输出上限超出了当前模型的能力范围。",
+  "context_overflow": "当前会话超出模型上下文上限，请新建会话或切换更大上下文的模型。",
+  "session_schema_unsupported": "当前助理会话使用旧版存储格式，请新建会话。",
+  "implementation_incompatible": "该历史分支引用了已下线的配置，无法直接回退。",
+  "session_token_quota_reached": "当前助理会话已达到 Token 配额上限。",
+  "conversation_closed": "当前助理会话已关闭，请新建会话。"
 }

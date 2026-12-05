@@ -511,6 +511,8 @@ export interface RuntimeUsageView {
   cache_read: number;
   cache_write: number;
   reasoning: number;
+  cache_hit_rate?: number | null;
+  incomplete_attempts?: number;
 }
 
 export interface ActiveModelView {

@@ -304,4 +304,32 @@ describe("agentStream store", () => {
     });
     expect(getAgentStreamSnapshot().lastError).toBe("invalid-stream");
   });
+
+  it("handles v0.20 conversation_binding and structured compaction_settled without disrupting stream state", () => {
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t20" });
+    applyAgentStreamEvent({ type: "compaction_started", sessionId: "s1" });
+    expect(getAgentStreamSnapshot().compacting).toBe(true);
+
+    // 18th WatchEvent: live binding fallback or configure() must not disturb active turn deltas.
+    applyAgentStreamEvent({
+      type: "conversation_binding",
+      sessionId: "s1",
+      conversationId: "main",
+      model: "prov-b/claude-sonnet",
+      changedFields: ["model"],
+      fallbackReason: "model-unavailable",
+    });
+    applyAgentStreamEvent({ type: "delta", sessionId: "s1", turnId: "t20", kind: "text", text: "Synced." });
+    applyAgentStreamEvent({
+      type: "compaction_settled",
+      sessionId: "s1",
+      status: "committed",
+      reason: "budget-threshold",
+      stopReason: "stop",
+    });
+
+    expect(getAgentStreamSnapshot().compacting).toBe(false);
+    expect(getAgentStreamSnapshot().answerText).toBe("Synced.");
+    expect(getAgentStreamSnapshot().isStreaming).toBe(true);
+  });
 });

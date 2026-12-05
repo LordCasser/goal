@@ -18,6 +18,7 @@ export interface ContextWindowBudget {
   ratio: number;
   compacting: boolean;
   cacheReadTokens?: number;
+  cacheHitRate?: number | null;
   idleMinutes: number;
 }
 
@@ -38,7 +39,7 @@ export interface ContextWindowLabels {
   autoCompactHint: (thresholdPercent: string) => string;
   nearLimitHint: string;
   idleResetHint: (minutes: number) => string;
-  cacheReadNote?: (tokens: string) => string;
+  cacheReadNote?: (tokens: string, hitRatePercent?: string) => string;
 }
 
 export interface ContextWindowProps {
@@ -222,7 +223,16 @@ export function ContextWindow({ budget, labels, className }: ContextWindowProps)
         )}
         <span>{labels.idleResetHint(budget.idleMinutes)}</span>
         {budget.cacheReadTokens && budget.cacheReadTokens > 0 && labels.cacheReadNote ? (
-          <span>{labels.cacheReadNote(formatContextTokens(budget.cacheReadTokens))}</span>
+          <span>
+            {labels.cacheReadNote(
+              formatContextTokens(budget.cacheReadTokens),
+              typeof budget.cacheHitRate === "number" &&
+                Number.isFinite(budget.cacheHitRate) &&
+                budget.cacheHitRate > 0
+                ? formatPercent(budget.cacheHitRate)
+                : undefined,
+            )}
+          </span>
         ) : null}
       </div>
     </section>

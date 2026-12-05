@@ -847,6 +847,15 @@ describe("Solaris Agent runtime and Arc UI features", () => {
           blocking_trigger_tokens: 30400,
           compacting: false,
         },
+        usage: {
+          input: 100000,
+          output: 8000,
+          cache_read: 40000,
+          cache_write: 0,
+          reasoning: 0,
+          cache_hit_rate: 0.4,
+          incomplete_attempts: 0,
+        },
       }),
     });
     renderPanel();
@@ -856,6 +865,7 @@ describe("Solaris Agent runtime and Arc UI features", () => {
     fireEvent.click(trigger);
 
     expect(await screen.findByText("约 75% 自动整理")).toBeDefined();
+    expect(await screen.findByText("已命中提示词缓存：40K tokens（命中率 40%）")).toBeDefined();
     expect(screen.queryByRole("button", { name: /压缩|Compact/i })).toBeNull();
   });
 

@@ -129,5 +129,13 @@
   "later_source_required": "This item is no longer in Later. Refresh the list and try again.",
   "later_target_required": "Choose a long-term cycle for this item.",
   "later_target_type_mismatch": "Choose a plan matching this item's planning level.",
-  "later_target_unavailable": "The target plan is archived. Restore it before arranging this item."
+  "later_target_unavailable": "The target plan is archived. Restore it before arranging this item.",
+  "effort_not_allowed": "The selected reasoning effort is not supported by the active model.",
+  "model_not_allowed": "The selected AI model is not available in the active configuration.",
+  "invalid_sampling": "Model output limit exceeds the active model's capability.",
+  "context_overflow": "This conversation exceeds the model's context window. Start a new session or switch to a larger-context model.",
+  "session_schema_unsupported": "This Coach session uses an older storage format. Start a new Coach session.",
+  "implementation_incompatible": "This historical branch references a retired configuration and cannot be restored.",
+  "session_token_quota_reached": "This Coach session reached its token quota.",
+  "conversation_closed": "This Coach conversation has been closed. Start a new Coach session."
 }
