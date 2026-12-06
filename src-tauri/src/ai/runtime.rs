@@ -1,4 +1,4 @@
-//! Solaris Agent Rust SDK (`v0.20.0`) runtime integration for Goal's Coach.
+//! Solaris Agent Rust SDK (`v1.0.0` GA) runtime integration for Goal's Coach.
 //!
 //! Responsibilities:
 //! - Owns a single in-process [`solaris_agent::AgentServer`] backed by per-session
@@ -6,7 +6,7 @@
 //!   legacy pre-v7 sessions on upgrade).
 //! - Binds a live [`solaris_agent::SkillLoader`] over `~/.goal/skills` with full
 //!   compatibility for legacy user-edited `SKILL.md` files lacking YAML frontmatter.
-//! - Uses `v0.20.0` Pre-1.0 frozen APIs:
+//! - Uses `v1.0.0` stable GA APIs:
 //!   - [`solaris_agent::BindingFallbackPolicy::Fallback`] + active-branch `update_surface`
 //!     so deleting or switching providers preserves open Coach sessions in place.
 //!   - [`solaris_agent::ConversationConfigurePatch`] via `conversations().configure()`

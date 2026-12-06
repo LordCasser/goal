@@ -1,5 +1,11 @@
 # v0.1.1 发布就绪说明
 
+## v0.2.4 发布范围与已知验收缺口
+
+v0.2.4 将 Coach 绑定的 Solaris Agent 运行时依赖从 `v0.20.0` 正式晋升至稳定主版本 **Solaris Agent `v1.0.0` GA**（同步更新 `src-tauri/Cargo.lock` 与 CI 检出标签，零破坏性变更、零新增依赖，与 `v0.2.3` Schema v7 会话卷 100% 平滑兼容）。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
+
+本机已完成 `node scripts/release-artifacts.mjs verify-version --tag v0.2.4`、三平台桌面配置校验、`cargo clippy --locked --all-targets -- -D warnings`（0 警告）、全量 Rust `--locked` 单元与集成测试（639 项通过）以及前端构建与 70 个测试文件（618 项通过）；Windows 与 Linux 原生 GUI 人工回归仍受对应环境限制，不在发布说明中描述为已全部人工验收。macOS 包继续使用固定自签名身份且未公证，Windows 安装包未签名。
+
 ## v0.2.3 发布范围与已知验收缺口
 
 v0.2.3 将 Coach 运行时从 Solaris Agent `v0.16.0` 协同升级至 `v0.20.0`，落地 Pre-1.0 冻结 API（`PostToInboxOptions`/`post_to_inbox`、`ConversationHandle::cancel`）、Schema v7 原生 `role: "event"` 及旧版 v6 会话卷平滑轮转、`BindingFallbackPolicy::Fallback` 原位保留会话与 `conversations().configure()` 非中断热切、`server.model_defaults()` 与权威 `activeBinding` 单一真相源、`usage-statistics@0.4.0` 确认指标与 ContextWindow 提示词缓存命中率展示、1M 上下文自适应压缩与 `conversation_binding`/`compaction_settled` 实时刷新，以及新版运行时错误码中英文映射。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
