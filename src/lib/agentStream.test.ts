@@ -332,4 +332,58 @@ describe("agentStream store", () => {
     expect(getAgentStreamSnapshot().answerText).toBe("Synced.");
     expect(getAgentStreamSnapshot().isStreaming).toBe(true);
   });
+
+  it("surfaces Solaris v1.1.0 upstream code and bounded upstream message in turn_failed", () => {
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t21" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t21",
+      code: "invalid-request",
+      error: {
+        code: "invalid-request",
+        message: "invalid-request",
+        details: {
+          status: 400,
+          upstream: {
+            type: "invalid_request_error",
+            code: "invalid_schema",
+            message: "  Invalid schema\nfor tool foo  ",
+          },
+        },
+      },
+      details: {
+        status: 400,
+        upstream: {
+          type: "invalid_request_error",
+          code: "invalid_schema",
+          message: "  Invalid schema\nfor tool foo  ",
+        },
+      },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe(
+      "invalid-request (HTTP 400, invalid_request_error, invalid_schema): Invalid schema for tool foo",
+    );
+
+    // Deduplicates upstream.code matching details.code and caps long upstream messages cleanly.
+    const longMsg = "A".repeat(400);
+    applyAgentStreamEvent({ type: "turn_started", sessionId: "s1", turnId: "t22" });
+    applyAgentStreamEvent({
+      type: "turn_failed",
+      sessionId: "s1",
+      turnId: "t22",
+      code: "invalid-stream",
+      details: {
+        status: 200,
+        code: "gateway_err",
+        upstream: {
+          code: "gateway_err",
+          message: longMsg,
+        },
+      },
+    });
+    expect(getAgentStreamSnapshot().lastError).toBe(
+      `invalid-stream (HTTP 200, gateway_err): ${"A".repeat(320)}…`,
+    );
+  });
 });

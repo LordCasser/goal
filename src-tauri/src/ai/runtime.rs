@@ -1,4 +1,4 @@
-//! Solaris Agent Rust SDK (`v1.0.0` GA) runtime integration for Goal's Coach.
+//! Solaris Agent Rust SDK (`v1.1.0`) runtime integration for Goal's Coach.
 //!
 //! Responsibilities:
 //! - Owns a single in-process [`solaris_agent::AgentServer`] backed by per-session
@@ -6,7 +6,12 @@
 //!   legacy pre-v7 sessions on upgrade).
 //! - Binds a live [`solaris_agent::SkillLoader`] over `~/.goal/skills` with full
 //!   compatibility for legacy user-edited `SKILL.md` files lacking YAML frontmatter.
-//! - Uses `v1.0.0` stable GA APIs:
+//! - Uses `v1.1.0` (`session-service@1.1.0`, `model-catalog@1.1.0`) stable GA APIs:
+//!   - Bounded upstream error diagnostics (`status`, `upstream.{type, code, message}` up
+//!     to 4 KiB UTF-8 bytes) across HTTP non-2xx, 2xx non-SSE, and SSE error frames, with
+//!     host-side secret redaction (API keys + Keychain extra headers) before emitting live
+//!     `attempt_retry` / `turn_failed` events or projecting `last_error`, plus
+//!     `"invalid_request"` context-overflow parity for automatic `BlockingCompact` recovery.
 //!   - [`solaris_agent::BindingFallbackPolicy::Fallback`] + active-branch `update_surface`
 //!     so deleting or switching providers preserves open Coach sessions in place.
 //!   - [`solaris_agent::ConversationConfigurePatch`] via `conversations().configure()`
@@ -447,6 +452,7 @@ pub struct GoalAgentRuntime {
     sink: Arc<dyn RuntimeEventSink>,
     server: Arc<AgentServer>,
     turn_context: Arc<RwLock<TurnContext>>,
+    redaction_secrets: Arc<RwLock<HashSet<String>>>,
     active: tokio::sync::Mutex<Option<ActiveSessionHandle>>,
 }
 
@@ -461,8 +467,9 @@ impl GoalAgentRuntime {
         protocol: Option<Arc<dyn Protocol>>,
     ) -> AppResult<Self> {
         let turn_context = Arc::new(RwLock::new(TurnContext::default()));
+        let redaction_secrets = Arc::new(RwLock::new(HashSet::new()));
         let skill_loader = build_skill_loader(skills_root)?;
-        let providers = build_solaris_providers(&store, &credentials);
+        let providers = build_solaris_providers(&store, &credentials, Some(&redaction_secrets));
         let default_model = resolve_default_model_key(&store, &providers);
         let registered_tools =
             build_registered_tools(db.clone(), store.clone(), Arc::clone(&turn_context), Arc::clone(&sink))?;
@@ -470,6 +477,7 @@ impl GoalAgentRuntime {
         let workspace_instructions = build_workspace_instructions(&db);
 
         let cred_store = credentials.clone();
+        let secrets_for_creds = Arc::clone(&redaction_secrets);
         let mut opts = AgentServerOptions::new(sessions_root, profiles, providers)
             .with_layout(StorageLayout::PerSessionDir)
             .with_lock_scope(StorageLockScope::Session)
@@ -484,12 +492,16 @@ impl GoalAgentRuntime {
         };
         opts.resolve_credential = Some(Arc::new(move |cred_ref| {
             let creds = cred_store.clone();
+            let secrets = Arc::clone(&secrets_for_creds);
             Box::pin(async move {
                 if cred_ref == UNCONFIGURED_PROVIDER_ID {
                     return Err(solaris_agent::Error::new("no-active-provider", 400));
                 }
                 match creds.load(&cred_ref) {
-                    Ok(Some(secret)) if !secret.trim().is_empty() => Ok(secret),
+                    Ok(Some(secret)) if !secret.trim().is_empty() => {
+                        record_redaction_secret(&secrets, &secret);
+                        Ok(secret)
+                    }
                     // Local endpoints (Ollama / LM Studio / vLLM) without a stored keychain
                     // key use a non-empty placeholder so DefaultProtocol sends a valid header.
                     Ok(_) => Ok("local".to_owned()),
@@ -506,6 +518,7 @@ impl GoalAgentRuntime {
             sink,
             server: Arc::new(server),
             turn_context,
+            redaction_secrets,
             active: tokio::sync::Mutex::new(None),
         })
     }
@@ -532,7 +545,8 @@ impl GoalAgentRuntime {
     /// Synchronize verified providers, credentials/headers, default model, and
     /// workspace instructions (persona + locale) onto the live `AgentServer`.
     pub async fn sync_surface(&self) -> AppResult<()> {
-        let providers = build_solaris_providers(&self.store, &self.credentials);
+        let providers =
+            build_solaris_providers(&self.store, &self.credentials, Some(&self.redaction_secrets));
         let default_model = resolve_default_model_key(&self.store, &providers);
         let profiles = build_profiles(&default_model, &providers)?;
         let workspace_instructions = build_workspace_instructions(&self.db);
@@ -757,6 +771,7 @@ impl GoalAgentRuntime {
             Arc::clone(&self.sink),
             Arc::clone(&compacting),
             Arc::clone(&revision),
+            Arc::clone(&self.redaction_secrets),
         )?;
 
         *guard = Some(ActiveSessionHandle {
@@ -841,6 +856,7 @@ impl GoalAgentRuntime {
             Arc::clone(&self.sink),
             Arc::clone(&compacting),
             Arc::clone(&revision),
+            Arc::clone(&self.redaction_secrets),
         )?;
         *self.active.lock().await = Some(ActiveSessionHandle {
             session_id: sid.clone(),
@@ -1665,10 +1681,16 @@ impl GoalAgentRuntime {
                 }
             });
 
+        let secrets_snapshot = snapshot_redaction_secrets(&self.redaction_secrets);
         let last_error = session
             .turns(Some("main"))
             .ok()
-            .and_then(|turns| turns.into_iter().next_back().and_then(|last| format_turn_error(&last)));
+            .and_then(|turns| {
+                turns
+                    .into_iter()
+                    .next_back()
+                    .and_then(|last| format_turn_error_with_secrets(&last, &secrets_snapshot))
+            });
 
         // O(1) generation-cached zero-secret capability snapshot from Solaris v0.20.0.
         let model_defaults = self.server.model_defaults();
@@ -1738,6 +1760,7 @@ fn spawn_watch_bridge(
     sink: Arc<dyn RuntimeEventSink>,
     compacting: Arc<std::sync::atomic::AtomicBool>,
     revision: Arc<std::sync::atomic::AtomicI64>,
+    redaction_secrets: Arc<RwLock<HashSet<String>>>,
 ) -> AppResult<tokio::task::JoinHandle<()>> {
     let mut stream = session.watch(Some("main")).map_err(map_solaris_error)?;
     let handle = tokio::spawn(async move {
@@ -1763,6 +1786,9 @@ fn spawn_watch_bridge(
                 ev["sessionId"] = json!(session_id);
 
                 match ev_type.as_str() {
+                    "attempt_retry" => {
+                        redact_diagnostics_event(&mut ev, &redaction_secrets);
+                    }
                     "compaction_started" => {
                         compacting.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -1798,6 +1824,9 @@ fn spawn_watch_bridge(
                         }
                     }
                     "turn_completed" | "turn_failed" | "turn_cancelled" => {
+                        if ev_type == "turn_failed" {
+                            redact_diagnostics_event(&mut ev, &redaction_secrets);
+                        }
                         if let Ok(conn) = db.pool().get() {
                             let _ = settings_repo::set(
                                 &conn,
@@ -2000,14 +2029,20 @@ fn is_valid_solaris_base_url(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn build_solaris_providers(store: &ProviderStore, credentials: &Credentials) -> Vec<Value> {
+fn build_solaris_providers(
+    store: &ProviderStore,
+    credentials: &Credentials,
+    redaction_secrets: Option<&RwLock<HashSet<String>>>,
+) -> Vec<Value> {
     let mut out = Vec::new();
     for provider in store.list() {
         if provider.archived || provider.connection_verified_at.is_none() || provider.models.is_empty()
         {
             continue;
         }
-        let Some(mapped) = map_provider_to_solaris(&provider, credentials) else {
+        let Some(mapped) =
+            map_provider_to_solaris_with_redaction(&provider, credentials, redaction_secrets)
+        else {
             continue;
         };
         out.push(mapped);
@@ -2033,7 +2068,16 @@ fn build_solaris_providers(store: &ProviderStore, credentials: &Credentials) -> 
     out
 }
 
+#[cfg(test)]
 fn map_provider_to_solaris(provider: &ProviderConfig, credentials: &Credentials) -> Option<Value> {
+    map_provider_to_solaris_with_redaction(provider, credentials, None)
+}
+
+fn map_provider_to_solaris_with_redaction(
+    provider: &ProviderConfig,
+    credentials: &Credentials,
+    redaction_secrets: Option<&RwLock<HashSet<String>>>,
+) -> Option<Value> {
     let provider_type = solaris_provider_type(provider.api_format);
     let auth_scheme = solaris_auth_scheme(provider.api_format);
     let base_url = provider.base_url.trim().trim_end_matches('/');
@@ -2107,6 +2151,9 @@ fn map_provider_to_solaris(provider: &ProviderConfig, credentials: &Credentials)
                     if !trimmed.is_empty()
                         && trimmed.bytes().all(|b| (b' '..=b'~').contains(&b))
                     {
+                        if let Some(secrets) = redaction_secrets {
+                            record_redaction_secret(secrets, trimmed);
+                        }
                         valid_headers.insert(lower, json!(trimmed));
                     }
                 }
@@ -2846,7 +2893,83 @@ fn decode_projected_tool_arguments(val: &Value) -> Value {
     }
 }
 
+const MAX_UPSTREAM_UI_CHARS: usize = 320;
+
+fn record_redaction_secret(secrets: &RwLock<HashSet<String>>, secret: &str) {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() || trimmed == "local" {
+        return;
+    }
+    crate::logging::register_secret(trimmed);
+    if let Ok(mut guard) = secrets.write() {
+        guard.insert(trimmed.to_owned());
+    }
+}
+
+fn snapshot_redaction_secrets(secrets: &RwLock<HashSet<String>>) -> Vec<String> {
+    let mut list: Vec<String> = secrets
+        .read()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    list.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    list
+}
+
+fn redact_secrets_in_text(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    out
+}
+
+fn redact_json_string_at(root: &mut Value, pointer: &str, secrets: &[String]) {
+    if let Some(slot) = root.pointer_mut(pointer) {
+        if let Some(text) = slot.as_str() {
+            let redacted = redact_secrets_in_text(text, secrets);
+            if redacted != text {
+                *slot = Value::String(redacted);
+            }
+        }
+    }
+}
+
+/// Host-side redaction for Solaris `v1.1.0` unredacted `upstream.message` diagnostics
+/// before emitting `attempt_retry` or `turn_failed` events over Tauri IPC.
+fn redact_diagnostics_event(ev: &mut Value, secrets_lock: &RwLock<HashSet<String>>) {
+    let secrets = snapshot_redaction_secrets(secrets_lock);
+    if secrets.is_empty() {
+        return;
+    }
+    redact_json_string_at(ev, "/details/upstream/message", &secrets);
+    redact_json_string_at(ev, "/error/details/upstream/message", &secrets);
+    redact_json_string_at(ev, "/message", &secrets);
+    redact_json_string_at(ev, "/error/message", &secrets);
+}
+
+fn format_upstream_snippet(raw: &str, secrets: &[String]) -> Option<String> {
+    let redacted = redact_secrets_in_text(raw, secrets);
+    let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let prefix: String = chars.by_ref().take(MAX_UPSTREAM_UI_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{prefix}…"))
+    } else {
+        Some(prefix)
+    }
+}
+
+#[cfg(test)]
 fn format_turn_error(turn: &Value) -> Option<String> {
+    format_turn_error_with_secrets(turn, &[])
+}
+
+fn format_turn_error_with_secrets(turn: &Value, secrets: &[String]) -> Option<String> {
     if turn["status"].as_str() != Some("failed") {
         return None;
     }
@@ -2859,14 +2982,14 @@ fn format_turn_error(turn: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != code)
     {
-        return Some(msg.to_owned());
+        return Some(redact_secrets_in_text(msg, secrets));
     }
     let details = turn
         .get("details")
         .filter(|v| v.is_object())
         .or_else(|| turn["error"].get("details").filter(|v| v.is_object()));
     if let Some(d) = details {
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
         if let Some(src) = d
             .pointer("/transport/source")
             .and_then(Value::as_str)
@@ -2900,10 +3023,28 @@ fn format_turn_error(turn: &Value) -> Option<String> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            parts.push(upstream_type.to_owned());
+            if !parts.iter().any(|p| p == upstream_type) {
+                parts.push(upstream_type.to_owned());
+            }
         }
-        if !parts.is_empty() {
-            return Some(format!("{code} ({})", parts.join(", ")));
+        if let Some(upstream_code) = d
+            .pointer("/upstream/code")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if !parts.iter().any(|p| p == upstream_code) {
+                parts.push(upstream_code.to_owned());
+            }
+        }
+        let upstream_msg = d
+            .pointer("/upstream/message")
+            .and_then(Value::as_str)
+            .and_then(|m| format_upstream_snippet(m, secrets));
+        match (!parts.is_empty(), upstream_msg) {
+            (true, Some(msg)) => return Some(format!("{code} ({}): {msg}", parts.join(", "))),
+            (true, None) => return Some(format!("{code} ({})", parts.join(", "))),
+            (false, Some(msg)) => return Some(format!("{code}: {msg}")),
+            (false, None) => {}
         }
     }
     Some(code.to_owned())
@@ -2967,6 +3108,10 @@ fn map_solaris_error(err: solaris_agent::Error) -> AppError {
         "conversation-closed" | "target-closed" => AppError::conflict(
             "conversation_closed",
             "This Coach conversation has been closed. Start a new Coach session.",
+        ),
+        "storage-failed" => AppError::conflict(
+            "storage_failed",
+            "Local Coach session storage failed. Check disk space and file permissions.",
         ),
         other => AppError::Internal(format!("Agent runtime error ({other})")),
     }
@@ -5613,5 +5758,256 @@ mod tests {
             settings_repo::get(&conn, KEY_ACTIVE_SESSION_ID).unwrap().as_deref(),
             Some(rotated.id.as_str())
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn solaris_v110_upstream_error_diagnostics_redaction_and_invalid_request_overflow() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let header_secret = "gw-secret-token-v110-xyz";
+        let api_key_secret = "sk-live-secret-v110-999";
+
+        // Unit coverage for host-side redaction & 320-char compact snippet bounding.
+        let long_tail = "x".repeat(400);
+        let unit_formatted = format_turn_error_with_secrets(
+            &json!({
+                "status": "failed",
+                "code": "invalid-request",
+                "details": {
+                    "status": 400,
+                    "upstream": {
+                        "type": "invalid_request_error",
+                        "code": "invalid_schema",
+                        "message": format!("Bad auth {api_key_secret} and {header_secret} {long_tail}")
+                    }
+                }
+            }),
+            &[header_secret.to_owned(), api_key_secret.to_owned()],
+        )
+        .unwrap();
+        assert!(unit_formatted.starts_with(
+            "invalid-request (HTTP 400, invalid_request_error, invalid_schema): Bad auth [REDACTED] and [REDACTED] "
+        ));
+        assert!(unit_formatted.ends_with('…'));
+        assert!(!unit_formatted.contains(api_key_secret));
+        assert!(!unit_formatted.contains(header_secret));
+
+        // Real loopback HTTP server exercising Solaris `v1.1.0` `DefaultProtocol` across:
+        // 1) HTTP 400 JSON echoing a secret custom header value -> redacted in both watch & last_error
+        // 2) HTTP 422 FastAPI `detail` fallback -> surfaced cleanly
+        // 3) HTTP 400 `type: "invalid_request"` context-overflow parity -> classified as `context-overflow`
+        type HttpReplyQueue = Arc<Mutex<VecDeque<(u16, &'static str, String)>>>;
+        let scripted: HttpReplyQueue =
+            Arc::new(Mutex::new(VecDeque::from([
+                (
+                    400,
+                    "application/json",
+                    json!({
+                        "error": {
+                            "type": "invalid_request_error",
+                            "code": "invalid_schema",
+                            "message": format!("  Invalid tool schema for header {header_secret}  ")
+                        }
+                    })
+                    .to_string(),
+                ),
+                (
+                    422,
+                    "application/json",
+                    json!({
+                        "message": "   ",
+                        "detail": "  FastAPI validation detail: missing field `x`  "
+                    })
+                    .to_string(),
+                ),
+                (
+                    400,
+                    "application/json",
+                    json!({
+                        "error": {
+                            "type": "invalid_request",
+                            "message": "This model's maximum context length is 32768 tokens. However, your messages resulted in 40000 tokens."
+                        }
+                    })
+                    .to_string(),
+                ),
+            ])));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queue_for_server = Arc::clone(&scripted);
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let next_resp = queue_for_server.lock().unwrap().pop_front();
+                let Some((status, content_type, body)) = next_resp else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req_buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut expected_total: Option<usize> = None;
+                    while let Ok(n) = socket.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none() {
+                            if let Some(hdr_end) =
+                                req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let headers_str = String::from_utf8_lossy(&req_buf[..hdr_end]);
+                                let content_len = headers_str
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        k.trim()
+                                            .eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(hdr_end + 4 + content_len);
+                            }
+                        }
+                        if expected_total.is_some_and(|need| req_buf.len() >= need) {
+                            break;
+                        }
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 {status} Err\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open_at(&dir.path().join("test.db")).unwrap();
+        let store = ProviderStore::load(dir.path()).unwrap();
+        let credentials = Credentials::with_test_headers();
+        let provider = store
+            .add(ProviderConfig {
+                id: String::new(),
+                name: "v1.1.0 Diagnostics Gateway".into(),
+                base_url: format!("http://{addr}/v1"),
+                api_format: ApiFormat::OpenaiChatCompletions,
+                connection: Default::default(),
+                extra_headers: vec!["X-Gateway-Token".into()],
+                models: vec![ModelConfig {
+                    model_id: "diag-model".into(),
+                    context_window: 32_768,
+                    max_output_tokens: 4_096,
+                    input_types: vec![InputType::Text],
+                    output_types: vec![crate::providers::config::OutputType::Text],
+                    supports_tools: true,
+                    api_format: None,
+                    base_url: None,
+                }],
+                created_at: 0,
+                archived: false,
+                connection_verified_at: Some(1_700_000_000_000),
+            })
+            .unwrap();
+        credentials
+            .save_headers(
+                &provider.id,
+                &BTreeMap::from([("x-gateway-token".to_owned(), header_secret.to_owned())]),
+            )
+            .unwrap();
+        store
+            .set_active_model(&provider.id, "diag-model")
+            .unwrap();
+
+        let sink = RecordingSink::new();
+        let runtime = GoalAgentRuntime::new(
+            db,
+            store,
+            credentials,
+            dir.path().join("agent-sessions"),
+            None,
+            Arc::clone(&sink) as Arc<dyn RuntimeEventSink>,
+            None,
+        )
+        .unwrap();
+
+        // Turn 1: HTTP 400 echoing extra header secret -> redacted on BOTH live watch & last_error.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "触发 400 脱敏诊断",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view1 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            view1.last_error.as_deref(),
+            Some("invalid-request (HTTP 400, invalid_request_error, invalid_schema): Invalid tool schema for header [REDACTED]")
+        );
+        let turn1_failed_events: Vec<Value> = sink
+            .events()
+            .into_iter()
+            .filter(|ev| ev["type"].as_str() == Some("turn_failed"))
+            .collect();
+        assert!(!turn1_failed_events.is_empty());
+        assert!(
+            !turn1_failed_events[0].to_string().contains(header_secret),
+            "WatchStream turn_failed event must redact secret header before IPC emission"
+        );
+        assert_eq!(
+            turn1_failed_events[0]["details"]["upstream"]["message"].as_str(),
+            Some("Invalid tool schema for header [REDACTED]")
+        );
+
+        // Turn 2: HTTP 422 FastAPI `detail` fallback -> surfaced cleanly.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "触发 422 校验错误",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view2 = runtime.get_conversation().await.unwrap().unwrap();
+        assert_eq!(
+            view2.last_error.as_deref(),
+            Some("invalid-request (HTTP 422): FastAPI validation detail: missing field `x`")
+        );
+
+        // Turn 3: HTTP 400 with `type: "invalid_request"` overflow -> classified as `context-overflow`.
+        runtime
+            .send_message(
+                TurnContext::default(),
+                "触发 invalid_request 上下文超窗",
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        wait_idle(&runtime).await;
+        let view3 = runtime.get_conversation().await.unwrap().unwrap();
+        let err3 = view3.last_error.as_deref().unwrap_or_default();
+        assert!(
+            err3.starts_with("context-overflow (HTTP 400, invalid_request): This model's maximum context length is 32768 tokens."),
+            "expected v1.1.0 invalid_request overflow parity, got: {err3}"
+        );
+
+        server_task.abort();
     }
 }

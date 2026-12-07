@@ -1189,9 +1189,11 @@ export function AgentPanel({
               </p>
             )}
             {(conversation.data?.last_error || stream.lastError) && (
-              <p className="flex items-center gap-1.5 text-caption text-danger">
-                <ProgressDot tone="alert" />
-                {conversation.data?.last_error ?? stream.lastError}
+              <p className="flex items-start gap-1.5 text-caption text-danger">
+                <ProgressDot tone="alert" className="mt-1.5 shrink-0" />
+                <span className="min-w-0 break-words">
+                  {conversation.data?.last_error ?? stream.lastError}
+                </span>
               </p>
             )}
 

@@ -137,5 +137,6 @@
   "session_schema_unsupported": "当前助理会话使用旧版存储格式，请新建会话。",
   "implementation_incompatible": "该历史分支引用了已下线的配置，无法直接回退。",
   "session_token_quota_reached": "当前助理会话已达到 Token 配额上限。",
-  "conversation_closed": "当前助理会话已关闭，请新建会话。"
+  "conversation_closed": "当前助理会话已关闭，请新建会话。",
+  "storage_failed": "本地会话存储写入失败，请检查磁盘空间和文件权限。"
 }

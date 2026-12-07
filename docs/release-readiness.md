@@ -1,5 +1,11 @@
 # v0.1.1 发布就绪说明
 
+## v0.2.5 发布范围与已知验收缺口
+
+v0.2.5 将 Coach 绑定的 Solaris Agent 运行时升级至 **`v1.1.0`**（`session-service@1.1.0`、`model-catalog@1.1.0`，沿用 Schema v7 与 `implementationHash` v7 零迁移），在前后端统一透传有界上游错误诊断（`upstream.code` 与截断至 320 字符的 `upstream.message`，兼容 FastAPI `detail` 与 HTML 错误页跳过），并在宿主侧引入内存级密钥与自定义请求头脱敏注册表（在 `attempt_retry` / `turn_failed` 推送前端与 `last_error` 投影前强制替换为 `[REDACTED]`）；同时承继 `v1.1.0` 的 `"invalid_request"` 上下文超窗识别齐平、64 KiB 非 2xx 错误体上限与截断 JSON 守卫、持久化工具 `replay` 属性及已确认 `ask_user` 崩溃恢复保留，并补齐 `storage_failed` 多语言错误映射。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
+
+本机已完成 `node scripts/release-artifacts.mjs verify-version --tag v0.2.5`、三平台桌面配置校验、`cargo clippy --locked --all-targets -- -D warnings`（0 警告）、全量 Rust `--locked` 单元与集成测试（640 项通过）以及前端构建与 70 个测试文件（619 项通过）；Windows 与 Linux 原生 GUI 及真实远端第三方网关人工回归仍受对应环境限制，不在发布说明中描述为已全部人工验收。macOS 包继续使用固定自签名身份且未公证，Windows 安装包未签名。
+
 ## v0.2.4 发布范围与已知验收缺口
 
 v0.2.4 将 Coach 绑定的 Solaris Agent 运行时依赖从 `v0.20.0` 正式晋升至稳定主版本 **Solaris Agent `v1.0.0` GA**（同步更新 `src-tauri/Cargo.lock` 与 CI 检出标签，零破坏性变更、零新增依赖，与 `v0.2.3` Schema v7 会话卷 100% 平滑兼容）。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。

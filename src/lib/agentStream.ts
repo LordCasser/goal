@@ -151,6 +151,17 @@ function parseLiveToolArguments(ev: Record<string, unknown>): Record<string, unk
   return undefined;
 }
 
+const MAX_UPSTREAM_UI_CHARS = 320;
+
+function formatUpstreamSnippet(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const collapsed = raw.trim().replace(/\s+/g, " ");
+  if (!collapsed) return null;
+  const chars = Array.from(collapsed);
+  if (chars.length <= MAX_UPSTREAM_UI_CHARS) return collapsed;
+  return `${chars.slice(0, MAX_UPSTREAM_UI_CHARS).join("")}…`;
+}
+
 function formatTurnFailedError(ev: Record<string, unknown>): string | null {
   const errObj =
     ev.error && typeof ev.error === "object" && !Array.isArray(ev.error)
@@ -177,26 +188,33 @@ function formatTurnFailedError(ev: Record<string, unknown>): string | null {
 
   if (details) {
     const parts: string[] = [];
+    const pushUnique = (value: string) => {
+      if (value && !parts.includes(value)) parts.push(value);
+    };
     const transport =
       details.transport && typeof details.transport === "object"
         ? (details.transport as Record<string, unknown>)
         : undefined;
-    if (typeof transport?.source === "string" && transport.source) parts.push(transport.source);
+    if (typeof transport?.source === "string" && transport.source) pushUnique(transport.source);
     const status =
       typeof transport?.status === "number"
         ? transport.status
         : typeof details.status === "number"
           ? details.status
           : undefined;
-    if (status !== undefined) parts.push(`HTTP ${status}`);
-    if (typeof details.code === "string" && details.code) parts.push(details.code);
-    if (typeof details.reason === "string" && details.reason) parts.push(details.reason);
+    if (status !== undefined) pushUnique(`HTTP ${status}`);
+    if (typeof details.code === "string" && details.code) pushUnique(details.code);
+    if (typeof details.reason === "string" && details.reason) pushUnique(details.reason);
     const upstream =
       details.upstream && typeof details.upstream === "object"
         ? (details.upstream as Record<string, unknown>)
         : undefined;
-    if (typeof upstream?.type === "string" && upstream.type) parts.push(upstream.type);
+    if (typeof upstream?.type === "string" && upstream.type) pushUnique(upstream.type);
+    if (typeof upstream?.code === "string" && upstream.code) pushUnique(upstream.code);
+    const upstreamMsg = formatUpstreamSnippet(upstream?.message);
+    if (parts.length > 0 && upstreamMsg) return `${code} (${parts.join(", ")}): ${upstreamMsg}`;
     if (parts.length > 0) return `${code} (${parts.join(", ")})`;
+    if (upstreamMsg) return `${code}: ${upstreamMsg}`;
   }
   return code;
 }
