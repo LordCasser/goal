@@ -5762,6 +5762,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn solaris_v110_upstream_error_diagnostics_redaction_and_invalid_request_overflow() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -5797,6 +5798,8 @@ mod tests {
         // 1) HTTP 400 JSON echoing a secret custom header value -> redacted in both watch & last_error
         // 2) HTTP 422 FastAPI `detail` fallback -> surfaced cleanly
         // 3) HTTP 400 `type: "invalid_request"` context-overflow parity -> classified as `context-overflow`
+        //    and triggers automatic `BlockingCompact` (4th request, answered with a fast non-retryable 400
+        //    so compaction terminates immediately instead of hitting OS-dependent TCP retry backoff).
         type HttpReplyQueue = Arc<Mutex<VecDeque<(u16, &'static str, String)>>>;
         let scripted: HttpReplyQueue =
             Arc::new(Mutex::new(VecDeque::from([
@@ -5832,20 +5835,47 @@ mod tests {
                     })
                     .to_string(),
                 ),
+                (
+                    400,
+                    "application/json",
+                    json!({
+                        "error": {
+                            "type": "invalid_request_error",
+                            "message": "compaction unavailable in diagnostics stub"
+                        }
+                    })
+                    .to_string(),
+                ),
             ])));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let queue_for_server = Arc::clone(&scripted);
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let request_count_for_server = Arc::clone(&request_count);
         let server_task = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                let next_resp = queue_for_server.lock().unwrap().pop_front();
-                let Some((status, content_type, body)) = next_resp else {
-                    break;
-                };
+                request_count_for_server.fetch_add(1, Ordering::SeqCst);
+                let (status, content_type, body) = queue_for_server
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| {
+                        (
+                            400,
+                            "application/json",
+                            json!({
+                                "error": {
+                                    "type": "invalid_request_error",
+                                    "message": "unexpected extra request in diagnostics stub"
+                                }
+                            })
+                            .to_string(),
+                        )
+                    });
                 tokio::spawn(async move {
                     let mut req_buf = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -6006,6 +6036,11 @@ mod tests {
         assert!(
             err3.starts_with("context-overflow (HTTP 400, invalid_request): This model's maximum context length is 32768 tokens."),
             "expected v1.1.0 invalid_request overflow parity, got: {err3}"
+        );
+        assert_eq!(
+            request_count.load(Ordering::SeqCst),
+            4,
+            "Turn 3 invalid_request overflow should trigger exactly one BlockingCompact attempt (4 total HTTP calls)"
         );
 
         server_task.abort();
