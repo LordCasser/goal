@@ -15,6 +15,7 @@ pub mod tools;
 
 pub mod actions;
 pub mod calendar_calc;
+pub mod config;
 pub mod period_analysis;
 pub mod persona;
 pub mod runtime;

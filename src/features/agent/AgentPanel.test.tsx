@@ -1166,4 +1166,97 @@ describe("Solaris Agent runtime and Arc UI features", () => {
       }),
     );
   });
+
+  it("replays Solaris v1.5.0 cancelled partialOutput with stopped status, suppresses next_steps, allows regenerate, and formats v1.4.0 structured tool errors", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === commands.startAgentConversation) {
+        return Promise.resolve(
+          conversationView([
+            userMessage("帮我排查周期冲突", 1),
+            {
+              id: "tc-err",
+              sequence_number: 2,
+              message_type: "model_function_call",
+              turn_id: "turn-1",
+              payload: {
+                kind: "function_call",
+                id: "call-search",
+                name: "search_tools",
+                arguments: { names: ["unknown_tool"] },
+              },
+            },
+            {
+              id: "tr-err",
+              sequence_number: 3,
+              message_type: "function_result",
+              turn_id: "turn-1",
+              payload: {
+                kind: "function_result",
+                tool_call_id: "call-search",
+                name: "search_tools",
+                result: {
+                  error: {
+                    code: "invalid-arguments",
+                    message: "Unknown deferred tool name",
+                    details: { field: "names", reason: "unknown-tool" },
+                  },
+                },
+                is_error: true,
+              },
+            },
+            {
+              id: "conv-1-partial-turn-1",
+              sequence_number: 4,
+              message_type: "model_text",
+              turn_id: "turn-1",
+              payload: {
+                kind: "model_text",
+                text: "这是一段未完成的草稿<next_steps>不应出现的快捷按钮</next_steps>",
+                reasoning: "先分析当前任务负载。",
+                partial: true,
+                cancelled: true,
+                truncated: false,
+                rewind_point_id: "pt-before-turn-1",
+                user_prompt_for_retry: "帮我排查周期冲突",
+              },
+            },
+          ]),
+        );
+      }
+      if (cmd === commands.rewindAgentTurn) {
+        return Promise.resolve(turnResult([]));
+      }
+      return Promise.resolve(null);
+    });
+
+    renderPanel();
+
+    expect(await screen.findByText("这是一段未完成的草稿")).toBeDefined();
+    expect(screen.getByText("已停止生成")).toBeDefined();
+    expect(screen.getByRole("button", { name: "已停止思考" })).toBeDefined();
+    // Quick replies must not be extracted from a half-cut cancelled partial draft.
+    expect(screen.queryByRole("button", { name: /不应出现的快捷按钮/ })).toBeNull();
+
+    // Structured Solaris v1.4.0 tool error details render inside the failed tool group.
+    const toolToggle = screen.getByRole("button", { name: /1 个步骤未完成/ });
+    if (toolToggle.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(toolToggle);
+    }
+    expect(
+      await screen.findByText("查找专用工具失败：Unknown deferred tool name (unknown-tool, names)"),
+    ).toBeDefined();
+    expect(screen.getByText("Unknown deferred tool name (unknown-tool, names)")).toBeDefined();
+
+    // Regenerate on a cancelled partial turn invokes rewind_agent_turn with the pre-turn point.
+    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(commands.rewindAgentTurn, {
+        pointId: "pt-before-turn-1",
+        resendPrompt: "帮我排查周期冲突",
+        cycleId: "c1",
+        focusedTaskId: null,
+        pageContext: null,
+      }),
+    );
+  });
 });

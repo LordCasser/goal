@@ -27,8 +27,8 @@ use crate::repository::agent as repo;
 use crate::repository::agent::Message;
 use crate::service::now_ms;
 
-/// Tool round-trips per turn. Beyond this the loop stops with an error that
-/// preserves the produced messages (design: 工具调用循环无终止).
+/// Legacy default tool round-trips constant kept for reference; live turns follow
+/// `GoalConfig.agent.limits.max_turn_steps` (`None` = unlimited by default).
 pub const MAX_TOOL_ROUNDS: usize = 8;
 
 /// Nudge for rounds that only carry tool results (the request shape wants a
@@ -535,11 +535,13 @@ async fn drive_turn(
         }
 
         rounds += 1;
-        if rounds > MAX_TOOL_ROUNDS {
-            return Err(AppError::conflict(
-                "tool_round_limit",
-                "the agent exceeded the tool-calling budget for one turn",
-            ));
+        if let Some(max_rounds) = crate::ai::config::load_effective().agent.limits.max_turn_steps {
+            if (rounds as u64) > max_rounds {
+                return Err(AppError::conflict(
+                    "tool_round_limit",
+                    "the agent exceeded the tool-calling budget for one turn",
+                ));
+            }
         }
 
         // The first request carries this instruction in user_message. Every

@@ -138,6 +138,16 @@ pub struct PlanningIssue {
 /// grouped by task — each task yields at most one issue per type, with the
 /// reasons combined into one detail string.
 pub fn structural_issues(cycle: &Cycle, tasks: &[Task]) -> Vec<PlanningIssue> {
+    let cfg = crate::ai::config::load_effective().planning_issues;
+    structural_issues_with_config(cycle, tasks, &cfg)
+}
+
+/// Same as [`structural_issues`], applying explicit count thresholds.
+pub fn structural_issues_with_config(
+    cycle: &Cycle,
+    tasks: &[Task],
+    cfg: &crate::ai::config::PlanningIssuesConfig,
+) -> Vec<PlanningIssue> {
     let mut issues = Vec::new();
 
     // Empty input rows (trailing blank lines) are noise, never findings.
@@ -158,22 +168,22 @@ pub fn structural_issues(cycle: &Cycle, tasks: &[Task]) -> Vec<PlanningIssue> {
         .collect();
 
     // too_many_goals: a Long-term (month) cycle holding too many goals.
-    if cycle.cycle_type.is_long_term() && goals.len() > MAX_GOALS_PER_LONG_TERM_CYCLE {
-        issues.push(rule_issue(cycle, None, IssueType::TooManyGoals, "issue.goalsDetail", serde_json::json!({"count":goals.len(),"threshold":MAX_GOALS_PER_LONG_TERM_CYCLE,"titles":join_titles(goals.iter().copied())})));
+    if cycle.cycle_type.is_long_term() && goals.len() > cfg.max_goals_per_long_term_cycle {
+        issues.push(rule_issue(cycle, None, IssueType::TooManyGoals, "issue.goalsDetail", serde_json::json!({"count":goals.len(),"threshold":cfg.max_goals_per_long_term_cycle,"titles":join_titles(goals.iter().copied())})));
     }
 
     // too_many_tasks: week/day cycles holding too many items.
     if matches!(cycle.cycle_type, CycleType::Week | CycleType::Day)
-        && goals.len() > MAX_TASKS_PER_CYCLE
+        && goals.len() > cfg.max_tasks_per_cycle
     {
-        issues.push(rule_issue(cycle, None, IssueType::TooManyTasks, "issue.tasksDetail", serde_json::json!({"count":goals.len(),"threshold":MAX_TASKS_PER_CYCLE,"titles":join_titles(goals.iter().copied())})));
+        issues.push(rule_issue(cycle, None, IssueType::TooManyTasks, "issue.tasksDetail", serde_json::json!({"count":goals.len(),"threshold":cfg.max_tasks_per_cycle,"titles":join_titles(goals.iter().copied())})));
     }
 
     // A quantity reminder, not a claim about hours or feasibility.
     if cycle.cycle_type == CycleType::Day {
         let uncompleted = &goals;
-        if uncompleted.len() > MAX_UNCOMPLETED_DAY_TASKS {
-            issues.push(rule_issue(cycle, None, IssueType::TooMuchWork, "issue.workDetail", serde_json::json!({"count":uncompleted.len(),"threshold":MAX_UNCOMPLETED_DAY_TASKS})));
+        if uncompleted.len() > cfg.max_uncompleted_day_tasks {
+            issues.push(rule_issue(cycle, None, IssueType::TooMuchWork, "issue.workDetail", serde_json::json!({"count":uncompleted.len(),"threshold":cfg.max_uncompleted_day_tasks})));
         }
     }
 
@@ -785,6 +795,21 @@ impl IssueCache {
     }
 }
 
+fn structural_cache_hash(
+    content_hash: u64,
+    cfg: &crate::ai::config::PlanningIssuesConfig,
+) -> u64 {
+    if *cfg == crate::ai::config::PlanningIssuesConfig::default() {
+        return content_hash;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content_hash.hash(&mut hasher);
+    cfg.max_goals_per_long_term_cycle.hash(&mut hasher);
+    cfg.max_tasks_per_cycle.hash(&mut hasher);
+    cfg.max_uncompleted_day_tasks.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Cached read helper. Never starts an LLM request; cached AI
 /// findings are included only while the reviewed snapshot still matches.
 pub fn review_cached(db: &Db, cache: &IssueCache, cycle_id: &str) -> Vec<PlanningIssue> {
@@ -792,9 +817,11 @@ pub fn review_cached(db: &Db, cache: &IssueCache, cycle_id: &str) -> Vec<Plannin
         return Vec::new();
     };
     let hash = content_hash(&cycle, &tasks);
-    let mut issues = cache.get(cycle_id, hash).unwrap_or_else(|| {
-        let result = structural_issues(&cycle, &tasks);
-        cache.put(cycle_id, hash, result.clone());
+    let thresholds = crate::ai::config::load_effective().planning_issues;
+    let structural_hash = structural_cache_hash(hash, &thresholds);
+    let mut issues = cache.get(cycle_id, structural_hash).unwrap_or_else(|| {
+        let result = structural_issues_with_config(&cycle, &tasks, &thresholds);
+        cache.put(cycle_id, structural_hash, result.clone());
         result
     });
     if let Some(semantic) = cache
@@ -1853,5 +1880,55 @@ mod tests {
         assert!(dismissals_for_cycle(&conn, "ghost")
             .expect("empty for unknown cycle")
             .is_empty());
+    }
+
+    #[test]
+    fn custom_planning_issue_thresholds_override_defaults_and_bust_structural_cache_hash() {
+        let month = cycle_of(CycleType::Month);
+        let six_goals: Vec<Task> = (0..6).map(|i| goal(&format!("g{i}"), i)).collect();
+        let day = cycle_of(CycleType::Day);
+        let ten_tasks: Vec<Task> = (0..10).map(|i| day_task(&format!("t{i}"), i)).collect();
+
+        let defaults = crate::ai::config::PlanningIssuesConfig::default();
+        let raised = crate::ai::config::PlanningIssuesConfig {
+            max_goals_per_long_term_cycle: 8,
+            max_tasks_per_cycle: 20,
+            max_uncompleted_day_tasks: 12,
+        };
+
+        assert_eq!(
+            type_counts(
+                &structural_issues_with_config(&month, &six_goals, &defaults),
+                IssueType::TooManyGoals
+            ),
+            1
+        );
+        assert_eq!(
+            type_counts(
+                &structural_issues_with_config(&month, &six_goals, &raised),
+                IssueType::TooManyGoals
+            ),
+            0
+        );
+        assert_eq!(
+            type_counts(
+                &structural_issues_with_config(&day, &ten_tasks, &defaults),
+                IssueType::TooMuchWork
+            ),
+            1
+        );
+        assert_eq!(
+            type_counts(
+                &structural_issues_with_config(&day, &ten_tasks, &raised),
+                IssueType::TooMuchWork
+            ),
+            0
+        );
+
+        let base_hash = content_hash(&day, &ten_tasks);
+        assert_ne!(
+            structural_cache_hash(base_hash, &defaults),
+            structural_cache_hash(base_hash, &raised)
+        );
     }
 }

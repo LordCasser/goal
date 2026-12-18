@@ -138,6 +138,8 @@
   "agent.skillHint.coach": "通用计划沟通",
   "agent.newChat": "新对话",
   "agent.stopGenerating": "停止生成",
+  "agent.stoppedReply": "已停止生成",
+  "agent.stoppedReplyTruncated": "已停止生成（部分草稿已截断）",
   "agent.copyReply": "复制回复",
   "agent.copied": "已复制",
   "agent.regenerate": "重新生成",

@@ -1,5 +1,11 @@
 # v0.1.1 发布就绪说明
 
+## v0.2.6 发布范围与已知验收缺口
+
+v0.2.6 将 Coach 绑定的 Solaris Agent 运行时从 `v1.1.0` 升级至 crates.io 公开 Apache-2.0 正式版 **`v2.0.1`**（移除 release CI 中的私有 SDK 检出并同步刷新 `public/licenses/dependencies.txt` 第三方开源许可清单），同时取消单轮工具调用与步数硬性上限，并将内置隐藏运行时与规划参数统一暴露至 `~/.goal/config.json`（支持 JSON/JSONC 注释与尾逗号、范围校验与异常安全回退，大部分参数热生效）。Solaris `v2.0.1` 适配涵盖：Schema v8 下的旧版 v7 本地会话非破坏式平滑轮转、纯本地零模型三模式确定性 `recall_context` 与 `<unit_spine>` 压缩锚点索引（新增 `agent.context.recall.{max_page_bytes,spine_max_bytes}` 配置与防摘要复制提示词）、`v2.0.1` POSIX `VolumeLock` 显式解锁修复、`v1.5.0` 取消轮次受限草稿（`TurnPartialOutput`）回放与重新生成（隔离后续模型上下文）、`v1.4.0` `ModelErrorPolicy` 非标准网关超窗自动阻塞压缩恢复与脱敏 `request_id` 诊断及结构化工具错误解包、`v1.3.0` 延迟工具 `search_tools({ names })` 精确加载，以及 `v1.2.0` `WatchServerOptions` 因果合并与过滤订阅。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。
+
+本机已完成 `node scripts/release-artifacts.mjs verify-version --tag v0.2.6`、三平台桌面配置校验、`cargo clippy --locked --all-targets -- -D warnings`（0 警告）、全量 Rust `--locked` 单元与集成测试（649 项通过）以及前端构建与 70 个测试文件（620 项通过）；Windows 与 Linux 原生 GUI 及真实远端第三方网关人工回归仍受对应环境限制，不在发布说明中描述为已全部人工验收。macOS 包继续使用固定自签名身份且未公证，Windows 安装包未签名。
+
 ## v0.2.5 发布范围与已知验收缺口
 
 v0.2.5 将 Coach 绑定的 Solaris Agent 运行时升级至 **`v1.1.0`**（`session-service@1.1.0`、`model-catalog@1.1.0`，沿用 Schema v7 与 `implementationHash` v7 零迁移），在前后端统一透传有界上游错误诊断（`upstream.code` 与截断至 320 字符的 `upstream.message`，兼容 FastAPI `detail` 与 HTML 错误页跳过），并在宿主侧引入内存级密钥与自定义请求头脱敏注册表（在 `attempt_retry` / `turn_failed` 推送前端与 `last_error` 投影前强制替换为 `[REDACTED]`）；同时承继 `v1.1.0` 的 `"invalid_request"` 上下文超窗识别齐平、64 KiB 非 2xx 错误体上限与截断 JSON 守卫、持久化工具 `replay` 属性及已确认 `ask_user` 崩溃恢复保留，并补齐 `storage_failed` 多语言错误映射。发布流水线负责前端测试、版本合同校验、Rust `--locked` 测试、六目标构建和产物校验；自动化及集成覆盖不替代人工桌面验收。

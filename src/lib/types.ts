@@ -457,6 +457,9 @@ export type MessagePayload =
       kind: "model_text";
       text: string;
       reasoning?: string;
+      partial?: boolean;
+      cancelled?: boolean;
+      truncated?: boolean;
       rewind_point_id?: string;
       user_prompt_for_retry?: string;
       user_references_for_retry?: CoachReference[];

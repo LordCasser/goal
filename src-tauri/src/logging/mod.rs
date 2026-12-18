@@ -114,6 +114,20 @@ pub fn init(dir: PathBuf, initial_level: Option<Level>) {
     });
 }
 
+/// Initializes the global logger and applies configured file-size and archive limits.
+pub fn init_with_limits(
+    dir: PathBuf,
+    initial_level: Option<Level>,
+    max_bytes: u64,
+    max_files: usize,
+) {
+    init(dir, initial_level);
+    if let Some(logger) = LOGGER.get() {
+        logger.max_bytes.store(max_bytes, Ordering::Relaxed);
+        logger.max_files.store(max_files, Ordering::Relaxed);
+    }
+}
+
 /// Adjusts the global level at runtime; takes effect on the next write.
 pub fn set_level(level: Level) {
     if let Some(logger) = LOGGER.get() {

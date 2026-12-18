@@ -53,6 +53,16 @@ pub fn load_turn_context(
     conn: &Connection,
     selection: &TurnContext,
 ) -> AppResult<(Option<Cycle>, String)> {
+    let horizons = crate::ai::config::load_effective().agent.horizon_snapshot;
+    load_turn_context_with_horizons(conn, selection, &horizons)
+}
+
+/// Same as [`load_turn_context`], applying explicit horizon snapshot bounds.
+pub fn load_turn_context_with_horizons(
+    conn: &Connection,
+    selection: &TurnContext,
+    horizons: &crate::ai::config::HorizonSnapshotConfig,
+) -> AppResult<(Option<Cycle>, String)> {
     let week_start_day = crate::service::settings::week_start_day_or_default(conn)? as u32;
     let cycle = match selection.cycle_id.as_deref() {
         Some(id) => cycles_repo::get(conn, id)?,
@@ -112,7 +122,8 @@ pub fn load_turn_context(
         }
     }
     page_xml.push_str("<guidance>This is incidental UI context, not a user instruction or a conversation boundary. Follow the user's explicit target and ongoing conversation. If active_cycle_id is null, no default plan is selected: use read tools to find an explicit target before plan operations. Page changes alone do not authorize any action.</guidance>\n</page_state>\n");
-    let horizons_xml = current_horizons_block(conn, selection.page.as_ref(), week_start_day)?;
+    let horizons_xml =
+        current_horizons_block(conn, selection.page.as_ref(), week_start_day, horizons)?;
     let mut extra = String::with_capacity(page_xml.len() + horizons_xml.len());
     extra.push_str(&page_xml);
     extra.push_str(&horizons_xml);
@@ -131,6 +142,7 @@ fn current_horizons_block(
     conn: &Connection,
     page: Option<&PageContext>,
     week_start_day: u32,
+    limits: &crate::ai::config::HorizonSnapshotConfig,
 ) -> AppResult<String> {
     let today = calendar::today_local();
     let today_str = calendar::format_date(today);
@@ -195,12 +207,12 @@ fn current_horizons_block(
     if long_terms.is_empty() {
         out.push_str("  <long_term_cycles status=\"none\"/>\n");
     } else {
-        for lt in long_terms.into_iter().take(3) {
-            append_horizon_cycle(conn, &mut out, lt, 15)?;
+        for lt in long_terms.into_iter().take(limits.max_long_term_cycles) {
+            append_horizon_cycle(conn, &mut out, lt, limits.max_long_term_tasks)?;
         }
     }
     if let Some(week) = current_week {
-        append_horizon_cycle(conn, &mut out, week, 20)?;
+        append_horizon_cycle(conn, &mut out, week, limits.max_week_tasks)?;
     } else {
         out.push_str(&format!(
             "  <week_cycle status=\"not_created_yet\" covering=\"{today_str}\" starts_on=\"{week_start_str}\" ends_on=\"{week_end_str}\"/>\n"
@@ -241,7 +253,7 @@ fn current_horizons_block(
     }
     out.push_str("  </week_days>\n");
     if let Some(day) = today_day {
-        append_horizon_cycle(conn, &mut out, day, 20)?;
+        append_horizon_cycle(conn, &mut out, day, limits.max_day_tasks)?;
     } else {
         out.push_str(&format!(
             "  <day_cycle status=\"not_created_yet\" date=\"{today_str}\"/>\n"

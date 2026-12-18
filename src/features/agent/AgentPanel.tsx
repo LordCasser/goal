@@ -590,7 +590,10 @@ export function AgentPanel({
     stream.pendingInteraction ?? conversation.data?.pending_interactions?.[0] ?? null;
 
   const quickOptions =
-    !busy && !activeInteraction && lastMessage?.payload.kind === "model_text"
+    !busy &&
+    !activeInteraction &&
+    lastMessage?.payload.kind === "model_text" &&
+    !lastMessage.payload.cancelled
       ? parseNextSteps(lastMessage.payload.text).options.slice(0, MAX_QUICK_REPLIES)
       : [];
 
@@ -1438,12 +1441,14 @@ function buildTranscript(messages: MessageView[]): TranscriptEntry[] {
     // Merge back-to-back reasoning-only steps within the same turn to avoid visual fragmentation.
     if (
       p.kind === "model_text" &&
+      !p.cancelled &&
       parseNextSteps(p.text).body.trim() === "" &&
       p.reasoning &&
       p.reasoning.trim() !== "" &&
       previous?.kind === "message" &&
       previous.turnId === message.turn_id &&
       previous.message.payload.kind === "model_text" &&
+      !previous.message.payload.cancelled &&
       parseNextSteps(previous.message.payload.text).body.trim() === "" &&
       previous.message.payload.reasoning
     ) {
@@ -1611,32 +1616,46 @@ function MessageRow({
     }
     case "model_text": {
       const parsed = parseNextSteps(payload.text);
+      const isCancelled = payload.cancelled === true;
+      const hasBody = parsed.body.trim().length > 0;
       const showOptions =
+        !isCancelled &&
         quickOptions !== undefined &&
         quickOptions.length > 0 &&
         onPickOption !== undefined;
-      const showActions = !isIntermediateProse && parsed.body.trim().length > 0;
+      const canShowRegenerate = canRegenerate && Boolean(payload.rewind_point_id);
+      const showActions =
+        !isIntermediateProse && (hasBody || (isCancelled && canShowRegenerate));
       return (
         <ChatMessage role="assistant">
           {payload.reasoning && payload.reasoning.trim().length > 0 && (
             <ReasoningBlock
               reasoning={payload.reasoning}
-              status="done"
+              status={isCancelled ? "stopped" : "done"}
               variant="plain"
               labels={reasoningLabels}
             />
           )}
           {parsed.body !== "" && <ChatMarkdown>{parsed.body}</ChatMarkdown>}
+          {isCancelled && hasBody && (
+            <p className="text-caption text-hint">
+              {translate(
+                payload.truncated ? "agent.stoppedReplyTruncated" : "agent.stoppedReply",
+              )}
+            </p>
+          )}
           {showActions && (
             <div className="flex items-center gap-1 opacity-75 transition-opacity hover:opacity-100 focus-within:opacity-100">
-              <CopyButton
-                value={parsed.body}
-                label={translate("agent.copyReply")}
-                copiedLabel={translate("agent.copied")}
-                iconOnly
-                variant="plain"
-              />
-              {canRegenerate && payload.rewind_point_id && (
+              {hasBody && (
+                <CopyButton
+                  value={parsed.body}
+                  label={translate("agent.copyReply")}
+                  copiedLabel={translate("agent.copied")}
+                  iconOnly
+                  variant="plain"
+                />
+              )}
+              {canShowRegenerate && payload.rewind_point_id && (
                 <button
                   type="button"
                   aria-label={translate("agent.regenerate")}
@@ -1984,6 +2003,25 @@ function functionResultText(name: string, result: unknown, failed: boolean): str
 
 function resultDetail(result: unknown): string {
   if (!isRecord(result)) return "";
+  if (isRecord(result.error)) {
+    const errObj = result.error;
+    const code = typeof errObj.code === "string" ? errObj.code.trim() : "";
+    const msg = typeof errObj.message === "string" ? errObj.message.trim() : "";
+    const details = isRecord(errObj.details) ? errObj.details : undefined;
+    const hints: string[] = [];
+    if (typeof details?.reason === "string" && details.reason.trim()) {
+      hints.push(details.reason.trim());
+    }
+    if (typeof details?.field === "string" && details.field.trim()) {
+      hints.push(details.field.trim());
+    }
+    const base = msg && msg !== code ? msg : code;
+    if (base) {
+      return hints.length > 0 && !base.includes(hints[0]!)
+        ? `${base} (${hints.join(", ")})`
+        : base;
+    }
+  }
   for (const key of ["error", "message", "detail"]) {
     const value = result[key];
     if (typeof value === "string" && value !== "") return value;

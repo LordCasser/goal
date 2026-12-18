@@ -138,6 +138,8 @@
   "agent.skillHint.coach": "General planning conversation",
   "agent.newChat": "New conversation",
   "agent.stopGenerating": "Stop response",
+  "agent.stoppedReply": "Response stopped",
+  "agent.stoppedReplyTruncated": "Response stopped (partial draft truncated)",
   "agent.copyReply": "Copy reply",
   "agent.copied": "Copied",
   "agent.regenerate": "Regenerate",

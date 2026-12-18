@@ -26,7 +26,7 @@ use crate::providers::config::ProviderConfig;
 use crate::providers::headers::{normalize_names, resolve_headers};
 use crate::providers::service::{sampling_api_format, AiSettingsState};
 use crate::sampling::{
-    sample, ApiFormat, MessageRole, SamplingError, SamplingMessage, SamplingRequest, Timeouts,
+    sample, ApiFormat, MessageRole, SamplingError, SamplingMessage, SamplingRequest,
 };
 
 /// Log label for this module's diagnostics (ids and outcomes only, never key
@@ -35,9 +35,6 @@ const LOG_MODULE: &str = "ai_settings";
 
 /// The fixed one-shot prompt of the connection test (design D7).
 const TEST_PROMPT: &str = "Reply with the single word: ok";
-
-/// Tight token cap so the connection test can never cost a real generation.
-const TEST_MAX_TOKENS: u64 = 16;
 
 // ---------------------------------------------------------------------------
 // IPC payload shapes
@@ -510,6 +507,7 @@ async fn probe_provider(
     api_key: Option<String>,
     extra_headers: Vec<(String, String)>,
 ) -> ConnectionTestResult {
+    let sampling_cfg = crate::ai::config::load_effective().sampling;
     let request = SamplingRequest {
         connection,
         base_url: base_url.to_string(),
@@ -522,11 +520,11 @@ async fn probe_provider(
             content: TEST_PROMPT.to_string(),
         }],
         tools: Vec::new(),
-        max_tokens: Some(TEST_MAX_TOKENS),
+        max_tokens: Some(sampling_cfg.connection_test_max_tokens),
     };
 
     let started = Instant::now();
-    match sample(request, Timeouts::default()).await {
+    match sample(request, sampling_cfg.timeouts()).await {
         Err(error) => classified_failure(&error),
         Ok(mut stream) => match stream.next().await {
             Some(Ok(_)) => ConnectionTestResult {

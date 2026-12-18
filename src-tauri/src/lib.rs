@@ -48,19 +48,35 @@ pub fn run() {
             let shared_store = ai_settings.store.clone();
             let shared_creds = ai_settings.credentials.clone();
             app.manage(ai_settings);
-            // A broken personal skill must not stop the planner from opening.
-            let skills_root = ai::skills::directory().ok();
-            if let Err(error) = ai::skills::directory().and_then(|root| {
-                ai::persona::install_missing(root.parent().expect("skills directory has parent"))?;
-                ai::skills::install_missing(&root)
-            }) {
-                eprintln!("AI skills could not be initialized: {error}");
+            // A broken personal config/persona/skill must not stop the planner from opening.
+            let goal_dir = ai::config::goal_dir().ok();
+            let skills_root = goal_dir.as_ref().map(|root| root.join("skills"));
+            if let Some(ref root) = goal_dir {
+                if let Err(error) = ai::config::install_missing(root) {
+                    eprintln!("AI config could not be initialized: {error}");
+                }
+                if let Err(error) = ai::persona::install_missing(root) {
+                    eprintln!("AI persona could not be initialized: {error}");
+                }
+                if let Err(error) = ai::skills::install_missing(&root.join("skills")) {
+                    eprintln!("AI skills could not be initialized: {error}");
+                }
             }
+
+            let user_cfg = ai::config::load_effective_from(goal_dir.as_deref());
+            logging::init_with_limits(
+                data_dir.join("logs"),
+                initial_level,
+                user_cfg.logging.max_file_bytes,
+                user_cfg.logging.max_archive_files,
+            );
+            logging::info("app", "app started");
+
             // Solaris Agent runtime (managed Tauri state): enter Tauri's Tokio runtime so
             // SkillLoader's debounced watcher starts cleanly during setup.
             let runtime = {
                 let _tokio_guard = tauri::async_runtime::handle().inner().enter();
-                ai::runtime::GoalAgentRuntime::new(
+                ai::runtime::GoalAgentRuntime::new_with_config_dir(
                     runtime_db,
                     shared_store,
                     shared_creds,
@@ -68,6 +84,7 @@ pub fn run() {
                     skills_root,
                     std::sync::Arc::new(ai::runtime::TauriEventSink(handle.clone())),
                     None,
+                    goal_dir,
                 )?
             };
             app.manage(runtime);
@@ -75,8 +92,6 @@ pub fn run() {
             // repeated editor-triggered reviews stay cheap (design D5).
             app.manage(ai::review::IssueCache::default());
 
-            logging::init(data_dir.join("logs"), initial_level);
-            logging::info("app", "app started");
             #[cfg(target_os = "windows")]
             platform::windows::setup(app);
             Ok(())

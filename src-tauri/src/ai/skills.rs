@@ -79,10 +79,7 @@ impl Skill {
 pub fn directory() -> AppResult<PathBuf> {
     // Tauri's home resolution is used at setup. This helper is also callable
     // from the provider-independent service layer without an AppHandle.
-    #[allow(deprecated)]
-    std::env::home_dir()
-        .map(|p| p.join(".goal/skills"))
-        .ok_or_else(|| AppError::Internal("cannot resolve the user home directory".into()))
+    crate::ai::config::goal_dir().map(|p| p.join("skills"))
 }
 
 /// Never overwrite an existing workflow, including an invalid user edit.

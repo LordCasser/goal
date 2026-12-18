@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 
 use crate::providers::service::sampling_api_format;
 use crate::sampling::{
-    self, MessageRole, SamplingEvent, SamplingMessage, SamplingRequest, Timeouts, ToolSpec,
+    self, MessageRole, SamplingEvent, SamplingMessage, SamplingRequest, ToolSpec,
 };
 
 use super::resolved::ResolvedProvider;
@@ -89,7 +89,8 @@ impl LlmProvider for RealProvider {
 
 /// Sends one request and folds its event stream into an [`AgentResponse`].
 async fn run_stream(request: SamplingRequest) -> Result<AgentResponse, AgentError> {
-    let mut stream = sampling::sample(request, Timeouts::default())
+    let timeouts = crate::ai::config::load_effective().sampling.timeouts();
+    let mut stream = sampling::sample(request, timeouts)
         .await
         .map_err(AgentError::from)?;
     let mut aggregator = ResponseAggregator::default();

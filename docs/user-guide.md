@@ -99,18 +99,37 @@ Goal 不提供内置模型额度。AI 功能使用你自己配置的供应商和
 
 只有配置并测通模型后，才能点击 **AI 检查**。AI 检查结果会标明检查状态和模型；计划或模型发生变化后，旧结果会标记为需要重新检查。没有待办时，应用不会伪造一份“检查通过”的结果。
 
-## 自定义 persona 和 skills
+## 自定义 persona、skills 与高级运行配置
 
 Goal 首次启动时会创建以下本地配置：
 
 ```text
+~/.goal/config.json
 ~/.goal/persona.md
 ~/.goal/skills/<skill-name>/SKILL.md
 ```
 
 `persona.md` 控制回答风格；`SKILL.md` 控制对应工作流的说明。已有文件不会被覆盖，应用每次生成前读取最新 UTF-8 内容；首次创建的 `coach/SKILL.md` 使用英语默认提示。当前内置技能目录包括 `coach`、`goal-clarification`、`long-term-planning`、`weekly-planning`、`daily-planning`、`prioritization`、`cycle-review`、`period-analysis` 和 `planning-issues`。
 
-这些文件会成为 AI 请求的一部分。不要在 persona 或 skill 文件里放 API Key、密码、Cookie 或其他不应发送给模型供应商的内容。
+`~/.goal/config.json` 暴露原本内置的运行时高级参数（支持标准 JSON 以及 `//`、`/* */` 注释和尾逗号；未写出的字段沿用默认值，解析或范围非法时记录告警并自动回退默认值，不会阻塞应用启动）：
+
+| 分组 | 参数 | 默认值 | 生效方式与说明 |
+| --- | --- | --- | --- |
+| `agent.limits` | `max_turn_steps` / `max_turn_tool_calls` / `max_turn_model_calls` | `null`（不限制） | 实时热生效。单轮步骤数、工具调用次数与模型调用次数上限；填正整数可重新加帽，`null` 为不限制。 |
+| `agent.limits` | `turn_duration_ms` / `stream_idle_timeout_ms` / `tool_execution_timeout_ms` / `max_session_tokens` | `null` | 实时热生效。单轮最长耗时、SSE 流空闲超时（毫秒）、单工具执行超时、会话总 Token 配额。 |
+| `agent.model_retry` | `max_attempts` / `initial_delay_ms` / `max_delay_ms` / `retry_on_mid_stream` | `4` / `500` / `15000` / `true` | 实时热生效。模型请求重试次数（`1..=10`）、退避延迟与流中途失败重试开关。 |
+| `agent.tool_scheduling` | `max_concurrent_tools` | `4` | 实时热生效。只读工具最大并发数（`1..=64`）；写工具始终串行以保护本地数据一致性。 |
+| `agent.human_interaction` | `ask_timeout_ms` / `on_ask_timeout` | `300000` / `"return_timeout_notice"` | 实时热生效。`ask_user` 提问等待超时毫秒数及超时策略（`"return_timeout_notice"` 或 `"fail_tool"`）。 |
+| `agent.context` | `headroom_tokens` / `tool_output_context_ratio` / `max_tool_output_bytes` / `skill_catalog_budget_tokens` | `null` / `0.1` / `262144` / `2048` | 实时热生效。上下文预留、单次工具返回占窗口比例与字节上限（`4096..=262144`）及技能目录预算（`null` 不限）。 |
+| `agent.context.recall` | `max_page_bytes` / `spine_max_bytes` | `16384` / `2048` | 实时热生效。Solaris `v2.0` 纯本地确定性 `recall_context` 单页字节预算（`2048..=65536`）与压缩锚点 `<unit_spine>` 索引预算（`0..=8192`，`0` 禁用）。 |
+| `agent.context.compaction` | `background_trigger_ratio` / `blocking_limit_ratio` / `max_output_tokens` / `effort` | `0.75` / `0.95` / `null` / `null` | 实时热生效。后台自动压缩触发阈值、阻塞压缩阈值、摘要输出上限与思考深度覆写。 |
+| `agent.watch` | `coalesce_deltas` / `max_queue_items` / `max_queue_bytes` | `true` / `512` / `2097152` | 启动生效。流式增量无损因果合并开关及事件队列条目/字节上限。 |
+| `agent.horizon_snapshot` | `max_long_term_cycles` / `max_long_term_tasks` / `max_week_tasks` / `max_day_tasks` | `3` / `15` / `20` / `20` | 实时热生效。每轮注入 `<current_horizons>` 的长期周期数及各层级任务快照条数上限。 |
+| `sampling` | `connect_idle_timeout_secs` / `total_generate_timeout_secs` / `connection_test_max_tokens` | `30` / `300` / `16` | 实时热生效。供应商连接测试、计划问题 AI 检查与时段分析直连请求的超时与测试 token 上限。 |
+| `planning_issues` | `max_goals_per_long_term_cycle` / `max_tasks_per_cycle` / `max_uncompleted_day_tasks` | `5` / `12` / `8` | 实时热生效。规则层“目标过多 / 任务过多 / 当日负荷”启发式提醒阈值。 |
+| `logging` | `max_file_bytes` / `max_archive_files` | `1048576` / `5` | 启动生效。本地调试日志单文件滚动字节上限与归档保留份数。 |
+
+这些文件会成为 AI 请求或运行时策略的一部分。不要在 persona、skill 或 config 文件里放 API Key、密码、Cookie 或其他敏感凭据。
 
 ## 数据和隐私
 
